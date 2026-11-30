@@ -22,6 +22,16 @@ class FakeEngine:
 
 
 class ServiceTests(unittest.TestCase):
+    def test_gpu_visibility_is_confined_to_worker_environment(self):
+        import os
+        from services.paddleocr_service.server import _gpu_worker_environment
+        original = os.environ.get('CUDA_VISIBLE_DEVICES')
+        worker_env = _gpu_worker_environment('GPU-test-uuid')
+        self.assertEqual(worker_env['CUDA_VISIBLE_DEVICES'], 'GPU-test-uuid')
+        self.assertEqual(os.environ.get('CUDA_VISIBLE_DEVICES'), original)
+        with self.assertRaisesRegex(ValueError, 'gpu_visible_devices'):
+            _gpu_worker_environment('  ')
+
     def test_normalizes_paddle_result(self):
         normalized = normalize_results([FakeResult()])
         self.assertEqual(normalized["text"], "A123BC45")

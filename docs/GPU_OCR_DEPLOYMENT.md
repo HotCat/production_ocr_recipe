@@ -31,8 +31,13 @@ it is **never replayed** on CPU. New `auto` requests can use CPU after a GPU
 failure. The optional GPU is not repeatedly respawned inside the broker;
 restart the service after fixing its environment to re-enable it.
 
-New defaults use `auto` for Engraving+Compare (Chinese text), and `cpu` for the
-four fast English PP-OCRv3 clients. Any of the five may explicitly choose GPU.
+New defaults use `gpu` for Engraving+Compare (Chinese text), and `cpu` for the
+four fast English PP-OCRv3 clients. This makes the Chinese comparator fail
+clearly instead of silently using CPU when the GPU worker is missing. Any of
+the five may explicitly choose another policy. Existing launcher JSON files
+are preserved during updates: set `Engraving+Compare`'s `ocr_dispatch` to
+`gpu` in `~/.config/production-ocr-launcher/config.json`, then click
+**重新读取配置** and relaunch the app to apply the strict GPU policy.
 `use_angle_cls` remains independent and supported only for the four English
 clients. No launcher UI controls were added for either setting.
 
@@ -113,13 +118,16 @@ queue, PNG decoding, inference and reply; PNG encoding occurs before timing.
 Other active clients can affect these numbers. Use `--profile legacy_en` and
 optionally `--use-angle-cls` to measure the English models.
 
-## Offline portable service for RTX 3070 / 3080 / 3090
+## Offline portable service for Tesla T4 and RTX 3070 / 3080 / 3090
 
-These GPUs share Ampere compute capability 8.6. This deployment uses the same
-Paddle CUDA binaries and model weights, with no TensorRT engine or source
-compilation for a particular card. An NVIDIA driver and sufficient free VRAM
-are still required. Actual 3070/3080 hardware must be validated with production
-images; the 3090 test does not certify their performance or memory headroom.
+The Tesla T4 (Turing, compute capability 7.5) and the listed RTX cards use the
+same Paddle CUDA binaries and model weights; no TensorRT engine or source
+compilation for a particular card is needed. The T4 was exercised on the
+development PC. A single-card T4 production PC is discovered as `gpu:0`, so
+the strict `gpu` dispatch above sends OCR directly to its GPU worker. An
+NVIDIA driver and sufficient free VRAM are still required. RTX 3070/3080
+hardware must be validated with production images; successful T4/3090 runs do
+not certify their performance or memory headroom.
 
 Export after validating both runtimes and preparing all models:
 
@@ -134,13 +142,16 @@ camera SDKs, GUI clients or launcher; these remain in their existing app
 deployment. Transfer the resulting `.tar.gz` by USB to Ubuntu 24.04 x86_64.
 It needs no internet, Conda installation, pip installation or compiler there.
 
-1. Install/verify the NVIDIA driver with `nvidia-smi`.
+1. Install/verify the NVIDIA driver with `nvidia-smi`; confirm the Tesla T4 is
+   listed and has no other process consuming its required VRAM.
 2. Extract the entire bundle into a permanent writable directory.
 3. From that directory run `./install.sh` during a production break. It probes
    CUDA, backs up the existing user unit if different, installs the new path
    and restarts `paddleocr.service` on port 5555.
 4. Update the launcher/client source and binaries through the normal app
-   deployment, set the per-app JSON policy, and relaunch affected apps.
+   deployment. On an existing launcher config, set the Chinese comparator's
+   `ocr_dispatch` to `gpu`, reload config, and relaunch it. Confirm the service
+   status reports a ready GPU worker before starting production.
 
 The launcher and apps can remain in their original installation: the endpoint
 stays `tcp://127.0.0.1:5555`. Keep the bundle at the installed path; rerun its

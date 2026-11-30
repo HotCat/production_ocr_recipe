@@ -140,7 +140,7 @@
         "modbus_port": 4998
       },
       "environment": {},
-      "ocr_dispatch": "auto"
+      "ocr_dispatch": "gpu"
     }
   ]
 }

@@ -119,7 +119,8 @@ systemctl --user restart paddleocr.service
 '''.replace('"$root/services/paddleocr_service/.venv-gpu/bin/python"', 'cd "$root"\n"$root/services/paddleocr_service/.venv-gpu/bin/python"', 1))
     (output / 'README.txt').write_text('''Offline production OCR service, Ubuntu 24.04 x86_64
 
-Supports RTX 3090 / 3080 / 3070 using the same CUDA runtime and model files.
+Supports Tesla T4 and RTX 3090 / 3080 / 3070 using the same CUDA runtime and
+model files. On a single-T4 host the GPU worker uses that card as gpu:0.
 Install a compatible NVIDIA driver on the target first. No CUDA toolkit,
 Python installation, compilation or model download is required.
 
@@ -134,7 +135,10 @@ their existing checkout and still use tcp://127.0.0.1:5555.
 For a standalone smoke test without replacing an existing service:
   ./run-service.sh --bind tcp://127.0.0.1:5556 --gpu-mode required
 
-Client launcher JSON ocr_dispatch: cpu, gpu or auto. CPU workers remain
+Set the Chinese comparator's launcher JSON ocr_dispatch to "gpu" to require
+the GPU and avoid silently falling back to CPU. On existing launcher installs
+this JSON is preserved, so update it and reload launcher configuration. Other
+clients may use cpu, gpu or auto. CPU workers remain
 available if the optional GPU worker fails. Explicit gpu never silently falls
 back or replays a failed inspection. Use service op=status to check readiness.
 The GPU has one serial worker to bound VRAM use. Validate production images

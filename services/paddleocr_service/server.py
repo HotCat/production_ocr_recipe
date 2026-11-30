@@ -206,10 +206,27 @@ def _send_reply(frontend: zmq.Socket, route: list[bytes], reply: bytes) -> None:
         logging.warning("Discarded reply for a disconnected or full client")
 
 
+def _gpu_worker_environment(visible_devices: str | None) -> dict[str, str]:
+    """Return the isolated worker environment, optionally pinning GPU UUIDs.
+
+    CUDA_VISIBLE_DEVICES is set only for the CUDA subprocess, so the broker,
+    CPU pool and desktop display driver keep their normal device visibility.
+    When a UUID is selected, Paddle sees that physical card as gpu:0.
+    """
+    environment = os.environ.copy()
+    if visible_devices is not None:
+        selected = visible_devices.strip()
+        if not selected or any(character in selected for character in "\r\n"):
+            raise ValueError("gpu_visible_devices must contain a GPU index or UUID")
+        environment["CUDA_VISIBLE_DEVICES"] = selected
+    return environment
+
+
 def serve(endpoint: str, lang: str, device: str | None = "cpu", workers: int = 2,
           cpu_threads: int = 2, *, stop: Any = None, ready: Any = None,
           engine_factory: Any = PaddleEngine, startup_timeout: float = 300,
           gpu_python: str | None = None, gpu_mode: str = "auto",
+          gpu_visible_devices: str | None = None,
           gpu_factory: Any = None) -> None:
     """Two CPU workers plus an optional isolated, serial GPU worker.
 
@@ -277,7 +294,10 @@ def serve(endpoint: str, lang: str, device: str | None = "cpu", workers: int = 2
                         gpu_python, "-u", "-m", "services.paddleocr_service.gpu_worker",
                         "--backend", backend_endpoint, "--identity", gpu_id.decode(),
                         "--cpu-threads", str(cpu_threads)],
-                        cwd=Path(__file__).resolve().parents[2])
+                        cwd=Path(__file__).resolve().parents[2],
+                        env=_gpu_worker_environment(gpu_visible_devices))
+                    if gpu_visible_devices:
+                        logging.info("GPU worker CUDA_VISIBLE_DEVICES=%s", gpu_visible_devices)
                 except OSError as failure:
                     gpu_state = "unavailable"
                     if gpu_mode == "required":
@@ -451,6 +471,8 @@ def main() -> None:
                         str(default_gpu) if default_gpu.exists() else None))
     parser.add_argument("--gpu-mode", choices=("off", "auto", "required"),
                         default=os.getenv("PADDLEOCR_GPU_MODE", "auto"))
+    parser.add_argument("--gpu-visible-devices", default=os.getenv("PADDLEOCR_GPU_VISIBLE_DEVICES"),
+                        help="GPU index/UUID visible only to the isolated GPU worker")
     args = parser.parse_args()
     # argparse does not check choices for an environment-supplied default.
     if not 1 <= args.workers <= MAX_WORKERS or args.cpu_threads < 1:
@@ -460,7 +482,8 @@ def main() -> None:
     for sig in (signal.SIGINT, signal.SIGTERM):
         signal.signal(sig, lambda _signum, _frame: stop.set())
     serve(args.bind, args.lang, args.device, args.workers, args.cpu_threads, stop=stop,
-          gpu_python=args.gpu_python, gpu_mode=args.gpu_mode)
+          gpu_python=args.gpu_python, gpu_mode=args.gpu_mode,
+          gpu_visible_devices=args.gpu_visible_devices)
 
 
 if __name__ == "__main__":

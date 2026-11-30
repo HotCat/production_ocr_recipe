@@ -103,6 +103,10 @@ class ConfigurationTests(unittest.TestCase):
                 launch_spec(self.config, programs[0])
 
     def test_dispatch_is_json_only_independent_and_authoritative(self):
+        chinese_program = next(program for program in self.config['programs']
+                               if program['id'] == 'Engraving+Compare')
+        self.assertEqual(chinese_program['ocr_dispatch'], 'gpu')
+        self.assertEqual(launch_spec(self.config, chinese_program)['environment']['PADDLEOCR_DISPATCH'], 'gpu')
         for program in self.config['programs']:
             self.assertNotIn('ocr_dispatch', program['parameters'])
             for dispatch in ('cpu', 'gpu', 'auto'):

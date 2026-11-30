@@ -98,7 +98,9 @@ Use an existing compatible service by setting `PADDLEOCR_ENDPOINT`, or create a
 separate Python environment from [services/paddleocr_service/README.md](services/paddleocr_service/README.md).
 Models are downloaded/prepared separately and are not committed. Multiple
 clients share one service; its ZeroMQ broker routes requests to two independent
-CPU model workers, plus one optional serial NVIDIA GPU worker. Up to two CPU
+CPU model workers, plus one optional serial NVIDIA GPU worker. The Chinese
+engraving comparator defaults to strict GPU dispatch so a missing GPU worker
+is reported instead of silently increasing inference latency. Up to two CPU
 inferences and one GPU inference can run concurrently. Additional
 requests wait for a free worker. Each worker defaults to two CPU threads;
 `PADDLEOCR_WORKERS=1` selects serial fallback. A client reply timeout includes
