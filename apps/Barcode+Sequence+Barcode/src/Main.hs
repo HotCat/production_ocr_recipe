@@ -90,6 +90,7 @@ import           TextRecog
 import           Barcode
 import           BarcodeGuard
 import           DualBarcode
+import           DualBarcodeProduction (newDualBarcodeProductionRuntime)
 
 import Data.StateVar
   ( HasGetter(get), HasSetter, ($=!) )
@@ -431,6 +432,7 @@ mainGui = do
 
         g <- newStdGen
         pairRuntime <- newBarcodePairRuntime
+        productionRuntime <- newDualBarcodeProductionRuntime
         bs <- newBackgroundSubtractorMOG2 Nothing Nothing Nothing
         ocr <- prepareOcr
 
@@ -500,7 +502,7 @@ mainGui = do
                            return True
                          else return False
                    )
-                   (parseKeyInput >>> combineAll g pairRuntime)
+                   (parseKeyInput >>> combineAll g pairRuntime productionRuntime)
  
         glDeleteProgram shaderProgram
         glDeleteVertexArrays 1 vaoPtr

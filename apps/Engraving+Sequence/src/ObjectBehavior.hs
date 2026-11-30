@@ -25,6 +25,9 @@ module ObjectBehavior (
 
 import qualified ProductionLog as PL
 import qualified ProductionDebug as PD
+import qualified PackagingTextVerification as PK
+import PackagingTextPreview (renderPackagingTextPreview, packagingTextCrop)
+import EngravingProduction
 
 import RuntimePaths
 
@@ -99,8 +102,8 @@ type ChainSF3 = (Env -> IORef CtrlRef -> (FontSet Font) -> (BackgroundSubtractor
 type RegulSF = (Env -> IORef CtrlRef -> (FontSet Font) -> IO ())
 type RegulSF2 = (Env -> IORef CtrlRef -> (FontSet Font) -> (Mat ('S ['D, 'D]) ('S 3) ('S Word8)) -> IO ())
 
-combineAll :: RandomGen g => g -> SF GameInput ((Env -> GLuint -> IORef CtrlRef -> FontSet Font -> IO ()), RegulSF, RegulSF, (Env -> IO ()), RegulSF, RegulSF, ChainSF, ChainSF, ChainSF2, RegulSF, ChainSF3)
-combineAll g = proc oi -> do
+combineAll :: RandomGen g => g -> EngravingProductionRuntime -> SF GameInput ((Env -> GLuint -> IORef CtrlRef -> FontSet Font -> IO ()), RegulSF, RegulSF, (Env -> IO ()), RegulSF, RegulSF, ChainSF, ChainSF, ChainSF2, RegulSF, ChainSF3)
+combineAll g productionRuntime = proc oi -> do
   a <- bootStrap -< oi
   b <- showConsole -< oi
   c <- cameraParams -< oi
@@ -109,7 +112,7 @@ combineAll g = proc oi -> do
   f <- saveConfig -< oi
   g <- barcodeOCR -< oi
   h <- opencvCanny -< oi
-  i <- serialNumOCR -< oi
+  i <- serialNumOCR productionRuntime -< oi
   j <- overLord g -< oi
   k <- motionSense -< oi
   returnA -< (a, b, c, d, e, f, g, h, i, j, k)
@@ -212,29 +215,24 @@ selectRange' sg = proc oi -> do
                  , oe')
 
 
+sequenceTarget reversed marker = SequenceTarget
+  (printf ("%0" ++ show (abs (serStart marker - serEnd marker)) ++ "d") (serBody marker))
+  (serStart marker) (serEnd marker) reversed
+
+
 slice :: Int -> Int -> [a] -> [a]
 slice from to xs = take (to - from) (drop from xs)
 
 
+-- A unique combined completion is consumed once, even when adjacent products
+-- finish quickly. No debounce delay or engraving-only result can bypass OCR.
 debounce :: SF GameInput (Event String)
-debounce = myAux (Init, "")
+debounce = arr completed >>> edgeBy changed Nothing
   where
-    myAux sg = switch (debounce' sg) myAux
-
-debounce' :: (Stage,String) -> SF GameInput ((Event String), Event (Stage,String))
-debounce' (sg, ocr) = proc oi -> do
-  let (Just (TrigItem1 b50)) = Map.lookup "serial-number-plc-modbus-trigger" (giCtrl oi)
-
-  -- fire <- after 0.5 () -< ()
-  fire <- after 1.0 () -< ()
-  approach <- edgeJust -< b50
-  let ae = gate (Event ((Running 1), fromEvent approach)) (sg == Init && isEvent approach)
-      be = gate (Event (Running 2, "")) (sg == (Running 1))
-      ce = gate (Event (Init, "")) (sg == (Running 2) && isEvent fire)
-      oe = mergeEvents [ae,be,ce]
-
-  oe' <- iPre noEvent -< oe
-  returnA -< (if (sg == Running 1) then Event ocr else NoEvent, oe')
+    completed oi = case Map.lookup "serial-number-plc-modbus-trigger" (giCtrl oi) of
+      Just (TrigItem1 value) -> value
+      _ -> Nothing
+    changed previous current = if previous == current then Nothing else current
 
 
 bounceR :: SF GameInput (IORef CtrlRef -> IO ())
@@ -272,12 +270,12 @@ bounceR' (sg, ocr) = proc oi -> do
                  --     print $ "running 2 os " ++ show os
                  --   _ -> return ()
 
-                 when ((isEvent fire) || (isEvent r1) || (isEvent r2)) $ do
+                 when (os /= OcrPending && ((isEvent fire) || (isEvent r1) || (isEvent r2))) $ do
                    ocrState $=! OcrUnknown
 
                  (ImVec2 x y) <- getWindowPos
                  win <- getWindowDrawList
-                 let b10 = if up then ocr else OcrUnknown
+                 let b10 = if os == OcrPending then OcrPending else if up then ocr else OcrUnknown
                  Foreign.with (ImVec2 x (y+150)) \pMin ->
                       Foreign.with (ImVec2 (x+100) (y+250)) \pMax ->
                         DrawList.addRectFilled
@@ -290,124 +288,6 @@ bounceR' (sg, ocr) = proc oi -> do
                             OcrUnknown -> (Raw.imCol32 0 0 0 0xFF)
                           0 ImDrawFlags_None
                  return ()
-                 , oe')
-
-
-winPeriod :: SF GameInput (IORef CtrlRef -> Either e (Mat ('S '[ 'D, 'D]) ('S 3) ('S Word8)) -> PPOCR -> IO ())
-winPeriod = myAux Init
-  where
-    myAux sg = switch (winPeriod' sg) myAux
-
-winPeriod' :: Stage -> SF GameInput (IORef CtrlRef -> Either e (Mat ('S '[ 'D, 'D]) ('S 3) ('S Word8)) -> PPOCR -> IO (), Event Stage)
-winPeriod' sg = proc oi -> do
-  let (Just (OcrItem1 os)) = Map.lookup "batchocr-state-variable" (giCtrl oi)
-      (Just (TrigItem1 b10)) = Map.lookup "serial-number-ocr-trigger" (giCtrl oi)
-      (Just (DragItem1 b14)) = Map.lookup "motion-sense-lag" (giCtrl oi)
-      (Just (CompItem1 seq)) = Map.lookup "serial-number-sequence-marker" (giCtrl oi)
-
-  elapse <- time -< ()
-  dur <- after 0.5 (Running 3) -< ()
-  approach <- edgeJust -< b10
-  let ae = gate (Event (Running 1)) (sg == Init && isEvent approach)
-      be = gate (Event (Running 2)) (sg == (Running 1) && (elapse > realToFrac b14))
-      ce = gate (Event Init) (sg == (Running 2) && ((os == OcrPass) || (os == OcrFail)))
-      de = gate dur (sg == (Running 2))
-      ee = gate (Event Init) (sg == (Running 3))
-      oe = mergeEvents [ae,be,ce,de,ee]
-
-  oe' <- iPre noEvent -< oe
-  returnA -< (\ctrlMaps roi ocr -> do
-                 ctrlMaps' <- get ctrlMaps
-                 let (Just (TrigHub1 chkSer)) = Map.lookup "serial-number-ocr-trigger" ctrlMaps'
-                     (Just (OcrHub1 ocrState)) = Map.lookup "batchocr-state-variable" ctrlMaps'
-                     (Just (ChanHub2 collect_batch)) = Map.lookup "serial-number-ocr-collect-batch" ctrlMaps'
-                     (Just (CompHub1 refSeq)) = Map.lookup "serial-number-sequence-marker" ctrlMaps'
-                     (Just (TrigHub1 tr)) = Map.lookup "barcode-ocr-trigger" ctrlMaps'
-
-                 -- print $ "sg = " ++ show sg ++ " " ++ show b10
-                 case sg of
-
-                   (Running 2) -> do
-                     case b10 of
-                       (Just baseNum) -> do
-                         case roi of
-                           (Left _) -> do
-                             print "no roi selected!"
-                             ocrState $=! OcrFail
-                             chkSer $=! Nothing
-                             atomically $ writeTChan collect_batch $ "no roi selected!"
-
-                           (Right r) -> do
-                             case seq of
-                               Nothing -> do
-                                 print "base number is not set!"
-                                 ocrState $=! OcrFail
-                                 chkSer $=! Nothing
-                                 atomically $ writeTChan collect_batch $ "base number is not set!"
-                               (Just seq) -> do
-                                 result <- tryPredictOcr r ocr
-                                 curSerial <- case result of
-                                   Right value -> pure value
-                                   Left failure -> do
-                                     PL.rememberObservation "engraving.error" failure
-                                     atomically $ writeTChan collect_batch $ "PaddleOCR识别失败：" ++ failure ++ "\n"
-                                     ocrState $=! OcrFail
-                                     chkSer $=! Nothing
-                                     pure ""
-                                 PL.rememberObservation "engraving.raw" curSerial
-                                 let curSerial' = (T.unpack (T.filter (\n-> (isNumber n)) $ T.pack curSerial)) -- (T.unpack (T.filter (\n-> (isNumber n) || (isAlpha n)) $ T.pack curSerial))
-                                     curNum = if (serStart seq < serEnd seq) then (slice (serStart seq) (serEnd seq) curSerial') else (slice (serEnd seq) (serStart seq) curSerial')
-                                 tr $=! Just curSerial'
-                                 when (curNum == baseNum) $ do
-                                   ocrState $=! OcrPass
-                                   chkSer $=! Nothing
-                                   atomically $ writeTChan collect_batch $ "serial number ok " ++ curSerial
-
-                       Nothing -> return ()
-
-                   (Running 3) -> do
-                     if (os == OcrPass) then return () else ocrState $=! OcrFail
-                     chkSer $=! Nothing
-                     return ()
-
-                   _ -> do
-                     return ()
-                 , oe')
-
-
-scheduler :: SF GameInput (IORef CtrlRef -> IO () -> IO () -> IO ())
-scheduler = myAux Init
-  where
-    myAux sg = switch (scheduler' sg) myAux
-
-scheduler' :: Stage -> SF GameInput (IORef CtrlRef -> IO () -> IO () -> IO (), Event Stage)
-scheduler' sg = proc oi -> do
-  let (Just (OcrItem1 os)) = Map.lookup "batchocr-state-variable" (giCtrl oi)
-      (Just (TrigItem1 b10)) = Map.lookup "serial-number-ocr-trigger" (giCtrl oi)
-      -- (Just (PinItem1 b11)) = Map.lookup "motion-approach-confirmed" (giCtrl oi)
-      (Just (TrigItem1 b11)) = Map.lookup "serial-number-plc-modbus-trigger" (giCtrl oi)
-
-  serEvt <- edgeJust -< b10
-  approach <- edgeJust -< b11
-
-  let ae = gate (Event (Running 1)) (sg == Init)
-      be = gate (Event (Running 2)) (sg == (Running 1) && isEvent approach)
-      ce = gate (Event (Running 3)) (sg == (Running 2) && isEvent serEvt)
-      de = gate (Event (Running 1)) (sg == (Running 3) && (os == OcrPass || os == OcrFail))
-      oe = mergeEvents [ae,be,ce,de]
-
-  oe' <- iPre noEvent -< oe
-  returnA -< (\ctrlMaps preM serM -> do
-                 ctrlMaps' <- get ctrlMaps
-                 case sg of
-                   (Running 2) -> do
-                     preM
-
-                   (Running 3) -> do
-                     serM
-
-                   _ -> return ()
-
                  , oe')
 
 
@@ -568,7 +448,9 @@ overLord' g sg = proc oi -> do
 
   selM <- selectRange -< oi
   blinkM <- bounceR -< oi
-  schedM <- scheduler -< oi
+  approach <- debounce -< oi
+  currentInspection <- hold "" -< approach
+  let inspection = R.readMaybe currentInspection :: Maybe ProductionInspection
 
   returnA -< ((\env ctrlMaps fontSet->do
                   ctrlMaps' <- get ctrlMaps
@@ -578,7 +460,7 @@ overLord' g sg = proc oi -> do
                       (Just (CombHub1 ng)) = Map.lookup "production-ng-count" ctrlMaps'
                       (Just (CompHub1 refSeq)) = Map.lookup "serial-number-sequence-marker" ctrlMaps'
                       (Just (ChanHub2 collect_batch)) = Map.lookup "barcode-ocr-collect-batch" ctrlMaps'
-                      (Just (TrigHub1 chkSer)) = Map.lookup "serial-number-ocr-trigger" ctrlMaps'
+                      (Just (PinHub1 productionActive)) = Map.lookup "packaging-production-active" ctrlMaps'
 
                   let FontSet{..} = fontSet
                   pushFont msyhlFont
@@ -587,48 +469,44 @@ overLord' g sg = proc oi -> do
                   setNextWindowSize size ImGuiCond_Once
                   bracket_ (begin3 "识别结果") end $ do
 
-                    let preM = do
-                          case seq of
-                            Nothing -> when PD.debugMode $ do
-                              PD.finishDebugTrigger
-                              atomically $ writeTChan collect_batch "[调试] 起始号已被清除，请设置后重新触发\n"
-                            (Just seq) -> do
-                              let baseNum = printf ("%0" ++ show (abs (serStart seq - serEnd seq)) ++ "d") (serBody seq)
-                              when (isNothing b10) $ do
-                                when PD.debugMode $ ocrState $=! OcrPending
-                                PL.rememberObservation "engraving.raw" ""
-                                PL.rememberObservation "engraving.error" ""
-                                chkSer $=! Just baseNum
-
-                        logVerdict passed reason = do
-                          raw <- PL.readObservation "engraving.raw"
-                          failure <- PL.readObservation "engraving.error"
-                          PL.recordProduction $ (PL.productionEvent "Engraving+Sequence" passed)
-                            { PL.eventSerial = T.unpack (T.filter isNumber (T.pack raw)), PL.eventDetected = raw, PL.eventReverse = Just b12
-                            , PL.eventReason = reason ++ failure }
-                        serM = when (os == OcrPass || os == OcrFail) $ PD.withDebugVerdict $ do
-                          case os of
-                            OcrPass -> do
-                              case seq of
-                                Nothing -> when PD.debugMode $ do
-                                  logVerdict False "检测期间起始号已被清除"
-                                  modifyIORef' ng (+1)
-                                  modbusNg
-                                (Just seq) -> do
-                                  logVerdict True "顺号匹配"
-                                  if b12 then refSeq $=! (Just $ seq {serBody = (serBody seq) - 1})
-                                    else refSeq $=! (Just $ seq {serBody = (serBody seq) + 1})
-                                  modifyIORef' ok (+1)
-                                  modbusOk
-                            
-                            OcrFail -> do
-                              logVerdict False "刻字检测失败/顺号不连续 "
-                              modifyIORef' ng (+1)
-                              modbusNg
-                            
-                            _ -> return ()
-
-                    schedM ctrlMaps preM serM
+                    when (isEvent approach) $ flip finally (productionActive $=! False) $ do
+                      let packageRuntime = PK.globalPackagingTextRuntime
+                      (liveEnabled, livePreset) <- PK.packagingEnabledAndPreset packageRuntime
+                      PK.syncPackagingTextSettings packageRuntime liveEnabled livePreset
+                      revision <- PK.packagingSettingsRevision packageRuntime
+                      marker <- get refSeq
+                      let (Just (PinHub1 reverseRef)) = Map.lookup "opencv-canny-enable" ctrlMaps'
+                      reversed <- get reverseRef
+                      let target = sequenceTarget reversed <$> marker
+                          reason = maybe (Just "无效的刻字生产检测结果")
+                            (productionFailure target liveEnabled revision) inspection
+                          primary = productionEngraving <$> inspection
+                          packageResult = inspection >>= productionPackagingResult
+                          passed = isNothing reason
+                          message = maybe (if maybe False productionPackagingEnabled inspection
+                            then "刻字顺号及包装盒文字比对通过" else "顺号匹配；包装盒文字比对关闭") id reason
+                      PL.recordProduction $ (PL.productionEvent "Engraving+Sequence" passed)
+                        { PL.eventSerial = maybe "" engravingDigits primary
+                        , PL.eventDetected = maybe "" engravingRaw primary
+                        , PL.eventReverse = Just (maybe reversed (targetReverse . productionTarget) inspection)
+                        , PL.eventPackagingTextGuard = Just (maybe liveEnabled productionPackagingEnabled inspection)
+                        , PL.eventPackagingDetected = maybe "" PK.packagingRecognizedText packageResult
+                        , PL.eventPackagingPreset = maybe livePreset productionPackagingPreset inspection
+                        , PL.eventReason = message }
+                      if passed then do
+                        case marker of
+                          Just current -> refSeq $=! Just (current {serBody = serBody current + (if reversed then -1 else 1)})
+                          Nothing -> pure ()
+                        ocrState $=! OcrPass
+                        modifyIORef' ok (+1)
+                        modbusOk
+                      else do
+                        ocrState $=! OcrFail
+                        modifyIORef' ng (+1)
+                        modbusNg
+                      atomically $ writeTChan collect_batch $
+                        (if passed then "OK " else "NG ") ++ message ++
+                        " 刻字=" ++ show (maybe "" engravingRaw primary) ++ "\n"
 
                     text $ T.pack $ case seq of
                       Nothing -> "未设置起始号"
@@ -916,6 +794,7 @@ saveConfig' sg = proc oi -> do
                   sameLine
                   showHelp msyhlFont "保存当前配置的所有参数，如果临时调整了参数，想进行快速还原，可以按x键"
                   when clicked $ do
+                    PK.persistPackagingTextSettings PK.globalPackagingTextRuntime
                     withRuntimeConfigFile ("config" ++ show (val+1) ++ ".scm") WriteMode $ \handle -> do
                       hPrintf handle "(begin\n"
                       hPrintf handle configTemplate1 ("camera-param-gamma"::String) (b10::Float)
@@ -1285,13 +1164,13 @@ opencvCanny' sg = proc oi -> do
                   ), oe')
 
 
-serialNumOCR :: SF GameInput ChainSF2
-serialNumOCR = myAux Init
+serialNumOCR :: EngravingProductionRuntime -> SF GameInput ChainSF2
+serialNumOCR productionRuntime = myAux Init
   where
-    myAux sg = dSwitch (serialNumOCR' sg) myAux
+    myAux sg = dSwitch (serialNumOCR' productionRuntime sg) myAux
 
-serialNumOCR' :: Stage -> SF GameInput (ChainSF2, Event Stage)
-serialNumOCR' sg = proc oi -> do
+serialNumOCR' :: EngravingProductionRuntime -> Stage -> SF GameInput (ChainSF2, Event Stage)
+serialNumOCR' productionRuntime sg = proc oi -> do
   let (Just (RectItem4 (x,y,w,h))) = Map.lookup "serial-number-region-select" (giCtrl oi)
       (Just (PinItem1 b20)) = Map.lookup "serial-number-collapse-enabled" (giCtrl oi)
       (Just (PinItem1 b21)) = Map.lookup "trigger-batchocr-operation" (giCtrl oi)
@@ -1311,7 +1190,6 @@ serialNumOCR' sg = proc oi -> do
   (val, changed) <- trackInt -< b30
   b21' <- edge -< b21
   restore <- edge -< b22
-  wpM <- winPeriod -< oi
 
   isGen <- iPre NoEvent >>> once -< gate (Event Bool) (sg == Init)
 
@@ -1320,6 +1198,7 @@ serialNumOCR' sg = proc oi -> do
                   let (Just (RectHub4 win)) = Map.lookup "serial-number-region-select" ctrlMaps'
                       (Just (PinHub1 col)) = Map.lookup "serial-number-collapse-enabled" ctrlMaps'
                       (Just (TexIdHub1 texId)) = Map.lookup "serial-number-ocr-region" ctrlMaps'
+                      (Just (TexIdHub1 packagingTexId)) = Map.lookup "packaging-text-ocr-region" ctrlMaps'
                       (Just (DragHub1 ratio)) = Map.lookup "serial-number-preview-zoom" ctrlMaps'
                       (Just (DragHub1 scale)) = Map.lookup "serial-number-scale-factor" ctrlMaps'
                       (Just (ChanHub1 submit)) = Map.lookup "serial-number-ocr-submit" ctrlMaps'
@@ -1331,12 +1210,21 @@ serialNumOCR' sg = proc oi -> do
                       (Just (TrigHub1 tr)) = Map.lookup "barcode-ocr-trigger" ctrlMaps'
                       (Just (PinHub1 enable)) = Map.lookup "opencv-canny-enable" ctrlMaps'
                       (Just (TrigHub1 plc)) = Map.lookup "serial-number-plc-modbus-trigger" ctrlMaps'
+                      (Just (CompHub1 markerRef)) = Map.lookup "serial-number-sequence-marker" ctrlMaps'
+                      (Just (DragHub1 lagRef)) = Map.lookup "motion-sense-lag" ctrlMaps'
+                      (Just (PinHub1 productionActive)) = Map.lookup "packaging-production-active" ctrlMaps'
 
                   when (isEvent isGen) $ do
                     print "I am in init"
                     forkIO $ procSerialNum ocr submit collect
                     forkIO $ procSerialNum ocr submit_batch collect_batch
                     return ()
+
+                  let packagingRuntime = PK.globalPackagingTextRuntime
+                  (evaluatePackaging, testPackaging) <- renderPackagingTextPreview
+                    packagingRuntime packagingTexId (msyhlFont fontSet) src
+                  (packagingEnabled, packagingExpected) <- PK.packagingEnabledAndPreset packagingRuntime
+                  PK.syncPackagingTextSettings packagingRuntime packagingEnabled packagingExpected
 
                   (pos,size) <- get win
 
@@ -1351,10 +1239,74 @@ serialNumOCR' sg = proc oi -> do
                   let subRect = toRect $ HRect (V2 ((round x)+(round b40)+fromIntegral b12) ((round y)+(round b41)+fromIntegral b13)) (V2 (round (w/b10-10)) (round (h/b10-15)))
                       -- r = runExcept $ cvtColor rgb bgr (matFlip src FlipVertically) >>= (flip matSubRect) subRect >>= (\img-> return $ matFlip (matTranspose img) FlipVertically) >>= cvtColor bgr rgb >>= resize (ResizeRel $ pure (realToFrac b11)) InterLinear
                       r = runExcept $ cvtColor rgb bgr (matFlip src FlipVertically) >>= (flip matSubRect) subRect >>= cvtColor bgr rgb >>= resize (ResizeRel $ pure (realToFrac b11)) InterLinear
-                  wpM ctrlMaps r ocr
-                  b <- modbusTrigger
-                  plc $=! (if b == "ng" then Nothing else Just b)
-
+                  now <- maybe 0 id <$> getTime
+                  let captureEngraving = case r of
+                        Left _ -> ioError (userError "序列号识别区域无效，请重新选择")
+                        Right image -> do
+                          snapshot <- cloneMatM image
+                          pure (predictOcr snapshot ocr)
+                      capturePackaging = do
+                        crop <- packagingTextCrop packagingRuntime src
+                        case crop of
+                          Left failure -> ioError (userError failure)
+                          Right image -> do
+                            snapshot <- cloneMatM image
+                            pure (predictChineseOcr snapshot ocr)
+                  plc $=! Nothing
+                  completed <- stepProductionInspection productionRuntime now captureEngraving
+                  case completed of
+                    Nothing -> pure ()
+                    Just inspection -> do
+                      tr $=! Just (engravingDigits (productionEngraving inspection))
+                      atomically $ writeTChan collect_batch $
+                        "[刻字] 识别=" ++ show (engravingRaw (productionEngraving inspection)) ++ "\n" ++
+                        formatPackagingProduction inspection
+                      plc $=! Just (show inspection)
+                  calibration <- PK.pollPackagingText packagingRuntime
+                  case calibration of
+                    Just (PK.PackagingTextCompleted _ result) -> atomically $ writeTChan collect $
+                      "[评估] 包装盒文字 " ++ (if PK.packagingTextPassed result then "OK " else "NG ") ++
+                      PK.packagingTextReason result ++ " 预设=" ++ PK.packagingExpectedText result ++
+                      " 识别=" ++ PK.packagingRecognizedText result ++ "\n"
+                    Just (PK.PackagingTextDiscarded _ _) -> atomically $ writeTChan collect "[结果已丢弃] 包装盒文字比对设置已改变\n"
+                    Nothing -> pure ()
+                  busy <- get productionActive
+                  when evaluatePackaging $
+                    if busy then atomically $ writeTChan collect "[忙] 生产检测尚未完成，请等待结果后评估\n"
+                    else do
+                      -- Evaluation works even when the production guard is off.
+                      captured <- tryInspection capturePackaging
+                      let recognize = either (ioError . userError) id captured
+                      queued <- PK.queuePackagingText packagingRuntime False packagingExpected recognize
+                      atomically $ writeTChan collect $
+                        if queued then "[评估] 已提交包装盒文字比对（GPU，PP-OCRv6 medium）\n"
+                                  else "[忙] 上一次文字比对尚未完成，请等待结果后重新触发\n"
+                  triggerValue <- modbusTrigger
+                  rising <- productionTriggerRising productionRuntime (triggerValue == "ok")
+                  when (rising || testPackaging) $ do
+                    marker <- get markerRef
+                    if busy then do
+                      -- An overlapping debug click must rearm without changing
+                      -- the current inspection or writing a second PLC verdict.
+                      when PD.debugMode PD.finishDebugTrigger
+                      atomically $ writeTChan collect_batch "[忙] 上一次生产检测尚未完成，请等待结果后重试\n"
+                    else case marker of
+                      Nothing -> do
+                        PD.finishDebugTrigger
+                        atomically $ writeTChan collect_batch "[检测] 请先设置刻字起始号及顺号区域，再触发检测\n"
+                      Just selected -> do
+                        reversed <- get enable
+                        lag <- get lagRef
+                        revision <- PK.packagingSettingsRevision packagingRuntime
+                        queued <- queueProductionInspection productionRuntime now (sequenceTarget reversed selected)
+                          (realToFrac lag) packagingEnabled revision packagingExpected capturePackaging
+                        when queued $ do
+                          productionActive $=! True
+                          ocrState $=! OcrPending
+                          atomically $ writeTChan collect_batch $
+                            "[生产检测] 刻字及顺号 + " ++
+                            (if packagingEnabled then "包装盒文字比对开启：已调度GPU OCR，等待全部结果\n"
+                                                 else "包装盒文字比对关闭：跳过包装盒OCR\n")
 
                   when (isEvent b21') $ do
                     case r of

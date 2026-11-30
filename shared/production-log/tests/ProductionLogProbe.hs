@@ -30,4 +30,6 @@ main = do
       , eventPreset = "客服电话:96008 ABC第二行", eventBank = "未来银行"
       , eventBankIndex = Just 2, eventBankSerialLength = Just 16
       , eventGuard = Just True, eventReverse = Just False
-      , eventPackagingGuard = Just False, eventReason = "测试" }
+      , eventPackagingGuard = Just False, eventPackagingTextGuard = Just True
+      , eventPackagingDetected = "外包装客服电话:96008"
+      , eventPackagingPreset = "客服电话：96008", eventReason = "包装盒文字未匹配" }

@@ -30,6 +30,7 @@ if [ ! -x "$app_dir/bin/Camera" ]; then
 fi
 config_dir="$HOME/ocrconfigs/$config_name"
 mkdir -p "$config_dir"
+export OCR_PACKAGING_TEXT_CONFIG="$config_dir/packaging-text.cfg"
 for profile in fun my config1 config2 config3; do
   # noclobber also protects against another launcher creating a profile.
   if [ ! -e "$config_dir/$profile.scm" ] && [ -f "$app_dir/src/$profile.scm" ]; then

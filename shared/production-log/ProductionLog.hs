@@ -48,11 +48,13 @@ data ProductionEvent = ProductionEvent
   , eventPreset :: String, eventBank :: String, eventBankIndex :: Maybe Int
   , eventBankSerialLength :: Maybe Int, eventGuard :: Maybe Bool
   , eventReverse :: Maybe Bool, eventPackagingGuard :: Maybe Bool
+  , eventPackagingTextGuard :: Maybe Bool, eventPackagingDetected :: String
+  , eventPackagingPreset :: String
   , eventReason :: String
   } deriving (Show)
 
 productionEvent :: String -> Bool -> ProductionEvent
-productionEvent app passed = ProductionEvent app passed "" "" "" "" "" "" Nothing Nothing Nothing Nothing Nothing ""
+productionEvent app passed = ProductionEvent app passed "" "" "" "" "" "" Nothing Nothing Nothing Nothing Nothing Nothing "" "" ""
 
 eventSchema, clockSchema :: Query
 eventSchema = fromString $(do
@@ -131,6 +133,11 @@ withLog app action = do
         columns <- query_ connection "SELECT name FROM pragma_table_info('production_events') WHERE name='debug_mode'" :: IO [Only String]
         when (null columns) $
           execute_ connection "ALTER TABLE production_events ADD COLUMN debug_mode INTEGER NOT NULL DEFAULT 0 CHECK(debug_mode IN (0,1))"
+        packagingTextGuardColumn <- query_ connection "SELECT name FROM pragma_table_info('production_events') WHERE name='packaging_text_guard'" :: IO [Only String]
+        when (null packagingTextGuardColumn) $ do
+          execute_ connection "ALTER TABLE production_events ADD COLUMN packaging_text_guard INTEGER CHECK(packaging_text_guard IN (0,1))"
+          execute_ connection "ALTER TABLE production_events ADD COLUMN packaging_detected_text TEXT NOT NULL DEFAULT ''"
+          execute_ connection "ALTER TABLE production_events ADD COLUMN packaging_preset_text TEXT NOT NULL DEFAULT ''"
         execute_ connection "CREATE INDEX IF NOT EXISTS production_events_date ON production_events(local_date, occurred_at_us, id)"
       execute connection "ATTACH DATABASE ? AS guard" (Only (directory </> "clock.sqlite3"))
       action connection
@@ -166,6 +173,8 @@ recordProduction event = withLog (eventApp event) $ \connection -> immediate con
         txt (eventDetected event), txt (eventPreset event), txt (eventBank event),
         optionalInt (eventBankIndex event), optionalInt (eventBankSerialLength event),
         optionalBoolean (eventGuard event), optionalBoolean (eventReverse event),
-        optionalBoolean (eventPackagingGuard event), SQLInteger (if PD.debugMode then 1 else 0), txt (eventReason event)]
-  execute connection "INSERT INTO production_events(app, occurred_at_us, timestamp_utc, timestamp_local, local_date, result, barcode, packaging_barcode, serial_number, detected_text, preset_text, bank, bank_index, bank_serial_length, integrity_guard, reverse, packaging_integrity_guard, debug_mode, reason) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)" fields
+        optionalBoolean (eventPackagingGuard event), optionalBoolean (eventPackagingTextGuard event),
+        txt (eventPackagingDetected event), txt (eventPackagingPreset event),
+        SQLInteger (if PD.debugMode then 1 else 0), txt (eventReason event)]
+  execute connection "INSERT INTO production_events(app, occurred_at_us, timestamp_utc, timestamp_local, local_date, result, barcode, packaging_barcode, serial_number, detected_text, preset_text, bank, bank_index, bank_serial_length, integrity_guard, reverse, packaging_integrity_guard, packaging_text_guard, packaging_detected_text, packaging_preset_text, debug_mode, reason) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)" fields
   execute connection "UPDATE guard.clock_state SET last_production_us=? WHERE id=1" (Only micros)

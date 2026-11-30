@@ -102,6 +102,7 @@ mkInitAndGetTimeInput env newInput ctrlMaps = do
     refPin2 <- newIORef False
     refPin3 <- newIORef False
     refBarcodeGuard <- newIORef False
+    refProductionActive <- newIORef False
     refPin4 <- newIORef False
     refPin5 <- newIORef False
     refPin6 <- newIORef False
@@ -132,6 +133,7 @@ mkInitAndGetTimeInput env newInput ctrlMaps = do
     texId1 <- makeTexture
     texId2 <- makeTexture
     texId3 <- makeTexture
+    texIdPackaging <- makeTexture
 
     refChan1 <- newTChanIO
     refChan2 <- newTChanIO
@@ -177,6 +179,7 @@ mkInitAndGetTimeInput env newInput ctrlMaps = do
           modifyIORef' ctrlMaps (\ctrls-> Map.insert "opencv-canny-enable" (PinHub1 refPin1) ctrls)
           modifyIORef' ctrlMaps (\ctrls-> Map.insert "serial-number-collapse-enabled" (PinHub1 refPin2) ctrls)
           modifyIORef' ctrlMaps (\ctrls-> Map.insert "barcode-collapse-enabled" (PinHub1 refPin3) ctrls)
+          modifyIORef' ctrlMaps (\ctrls-> Map.insert "packaging-production-active" (PinHub1 refProductionActive) ctrls)
           modifyIORef' ctrlMaps (\ctrls-> Map.insert "barcode-printed-text-guard" (PinHub1 refBarcodeGuard) ctrls)
           modifyIORef' ctrlMaps (\ctrls-> Map.insert "trigger-batchocr-operation" (PinHub1 refPin4) ctrls)
           modifyIORef' ctrlMaps (\ctrls-> Map.insert "trigger-parameters-restore" (PinHub1 refPin5) ctrls)
@@ -202,6 +205,7 @@ mkInitAndGetTimeInput env newInput ctrlMaps = do
           modifyIORef' ctrlMaps (\ctrls-> Map.insert "serial-number-ocr-region" (TexIdHub1 texId1) ctrls)
           modifyIORef' ctrlMaps (\ctrls-> Map.insert "barcode-ocr-region" (TexIdHub1 texId2) ctrls)
           modifyIORef' ctrlMaps (\ctrls-> Map.insert "motion-sense-region" (TexIdHub1 texId3) ctrls)
+          modifyIORef' ctrlMaps (\ctrls-> Map.insert "packaging-text-ocr-region" (TexIdHub1 texIdPackaging) ctrls)
           modifyIORef' ctrlMaps (\ctrls-> Map.insert "serial-number-scale-factor" (DragHub1 refSlider10) ctrls)
           modifyIORef' ctrlMaps (\ctrls-> Map.insert "barcode-scale-factor" (DragHub1 refSlider12) ctrls)
 

@@ -32,3 +32,6 @@ else
   "$test_python" tests/test_ocr_worker.py --probe "$test_dir/worker-probe"
   "$test_python" ../Barcode+Sequence/tests/test_ocr_client.py --binary bin/Camera
 fi
+
+# The timed production scan and packaging gate used by real/debug triggers.
+sh tests/run_engraving_production_tests.sh

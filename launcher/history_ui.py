@@ -15,14 +15,16 @@ from .production import ProductionHistory
 COLUMNS = [('timestamp_local','完整时间（含时区）'),('result','结果'),('barcode','产品条码'),
            ('packaging_barcode','包装条码'),('serial_number','序列号'),('detected_text','识别文字'),
            ('preset_text','预设文字'),('bank','银行'),('integrity_guard','产品印字校验'),
-           ('reverse','Reverse'),('packaging_integrity_guard','包装印字校验'),
+           ('reverse','Reverse'),('packaging_integrity_guard','包装条码印字校验'),
+           ('packaging_text_guard','包装盒文字比对'),
+           ('packaging_detected_text','包装盒识别文字'),('packaging_preset_text','包装盒预设文字'),
            ('debug_mode','调试模式'),('reason','说明')]
-BOOLEAN_COLUMNS = {'integrity_guard','reverse','packaging_integrity_guard','debug_mode'}
+BOOLEAN_COLUMNS = {'integrity_guard','reverse','packaging_integrity_guard','packaging_text_guard','debug_mode'}
 APP_COLUMNS = {
-    'Barcode+Sequence': {'barcode', 'integrity_guard', 'reverse'},
-    'Barcode+Sequence+Barcode': {'barcode', 'packaging_barcode', 'integrity_guard', 'packaging_integrity_guard', 'reverse'},
-    'Barcode+Sequence+Engraving': {'barcode', 'serial_number', 'detected_text', 'bank', 'integrity_guard', 'reverse'},
-    'Engraving+Sequence': {'serial_number', 'detected_text', 'reverse'},
+    'Barcode+Sequence': {'barcode', 'integrity_guard', 'reverse', 'packaging_text_guard', 'packaging_detected_text', 'packaging_preset_text'},
+    'Barcode+Sequence+Barcode': {'barcode', 'packaging_barcode', 'integrity_guard', 'packaging_integrity_guard', 'reverse', 'packaging_text_guard', 'packaging_detected_text', 'packaging_preset_text'},
+    'Barcode+Sequence+Engraving': {'barcode', 'serial_number', 'detected_text', 'bank', 'integrity_guard', 'reverse', 'packaging_text_guard', 'packaging_detected_text', 'packaging_preset_text'},
+    'Engraving+Sequence': {'serial_number', 'detected_text', 'reverse', 'packaging_text_guard', 'packaging_detected_text', 'packaging_preset_text'},
     'Engraving+Compare': {'detected_text', 'preset_text'},
 }
 

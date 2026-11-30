@@ -88,6 +88,7 @@ import           Text.Printf
 import           OpenCV.Video.MotionAnalysis
 import           TextRecog
 import           Barcode
+import           BarcodeEngravingProduction (newBarcodeEngravingProductionRuntime)
 import           BarcodeGuard
 
 import Data.StateVar
@@ -417,7 +418,7 @@ mainGui = do
           LSV.setVar env "all-controls-references" (AllConfigs ctrlMaps)
 
         g <- newStdGen
-        barcodeRuntime <- newBarcodeRuntime
+        barcodeRuntime <- newBarcodeEngravingProductionRuntime
         bs <- newBackgroundSubtractorMOG2 Nothing Nothing Nothing
         ocr <- prepareOcr
 

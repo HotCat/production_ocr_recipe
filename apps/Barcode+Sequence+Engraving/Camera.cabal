@@ -15,6 +15,9 @@ executable Camera
     RuntimePerformance
     OcrTiming
     ProductionDebug
+    PackagingTextVerification
+    PackagingTextPreview
+    BarcodeEngravingProduction
     BankRecipes
     Parser
     Animate

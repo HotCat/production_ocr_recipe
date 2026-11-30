@@ -25,6 +25,9 @@ module ObjectBehavior (
 
 import qualified ProductionLog as PL
 import qualified ProductionDebug as PD
+import qualified PackagingTextVerification as PK
+import PackagingTextPreview (renderPackagingTextPreview, packagingTextCrop)
+import DualBarcodeProduction
 
 import           FRP.Yampa
 import           Object
@@ -99,17 +102,17 @@ type ChainSF3 = (Env -> IORef CtrlRef -> (FontSet Font) -> (BackgroundSubtractor
 type RegulSF = (Env -> IORef CtrlRef -> (FontSet Font) -> IO ())
 type RegulSF2 = (Env -> IORef CtrlRef -> (FontSet Font) -> (Mat ('S ['D, 'D]) ('S 3) ('S Word8)) -> IO ())
 
-combineAll :: RandomGen g => g -> BarcodePairRuntime (Mat ('S ['D, 'D]) ('S 3) ('S Word8)) -> SF GameInput ((Env -> GLuint -> IORef CtrlRef -> FontSet Font -> IO ()), RegulSF, RegulSF, (Env -> IO ()), RegulSF, RegulSF, ChainSF, ChainSF, ChainSF2, RegulSF, ChainSF3)
-combineAll g pairRuntime = proc oi -> do
+combineAll :: RandomGen g => g -> BarcodePairRuntime (Mat ('S ['D, 'D]) ('S 3) ('S Word8)) -> DualBarcodeProductionRuntime -> SF GameInput ((Env -> GLuint -> IORef CtrlRef -> FontSet Font -> IO ()), RegulSF, RegulSF, (Env -> IO ()), RegulSF, RegulSF, ChainSF, ChainSF, ChainSF2, RegulSF, ChainSF3)
+combineAll g pairRuntime productionRuntime = proc oi -> do
   a <- bootStrap -< oi
   b <- showConsole -< oi
   c <- cameraParams -< oi
   d <- sentinel -< oi
   e <- selectConfig -< oi
   f <- saveConfig -< oi
-  g <- barcodeOCR pairRuntime -< oi
+  g <- barcodeOCR pairRuntime productionRuntime -< oi
   h <- opencvCanny -< oi
-  i <- serialNumOCR pairRuntime -< oi
+  i <- serialNumOCR pairRuntime productionRuntime -< oi
   j <- overLord g -< oi
   k <- motionSense -< oi
   returnA -< (a, b, c, d, e, f, g, h, i, j, k)
@@ -258,7 +261,7 @@ bounceR' (sg, ocr) = proc oi -> do
 
                  (ImVec2 x y) <- getWindowPos
                  win <- getWindowDrawList
-                 let b10 = if up then ocr else OcrUnknown
+                 let b10 = if os == OcrPending then OcrPending else if up then ocr else OcrUnknown
                  Foreign.with (ImVec2 x (y+150)) \pMin ->
                       Foreign.with (ImVec2 (x+100) (y+250)) \pMax ->
                         DrawList.addRectFilled
@@ -430,8 +433,8 @@ overLord' g sg = proc oi -> do
 
   approach <- debounce -< oi
   currentInspection <- hold "" -< approach
-  let inspection = snd <$> (R.readMaybe currentInspection :: Maybe (Integer, BarcodePairResult))
-      curSerial = maybe "" (barcodeDecoded . productBarcode) inspection
+  let inspection = R.readMaybe currentInspection :: Maybe ProductionInspection
+      curSerial = maybe "" (barcodeDecoded . productBarcode . productionBarcodePair) inspection
   oe' <- iPre noEvent -< oe
   okcls <- holdAfter 3.0 "production-ok-hold" >>> edge -< oi
 
@@ -449,6 +452,7 @@ overLord' g sg = proc oi -> do
                       (Just (ChanHub2 collect_batch)) = Map.lookup "barcode-ocr-collect-batch" ctrlMaps'
                       (Just (PinHub1 productGuardSetting)) = Map.lookup "barcode-printed-text-guard" ctrlMaps'
                       (Just (PinHub1 packagingGuardSetting)) = Map.lookup "packaging-printed-text-guard" ctrlMaps'
+                      (Just (PinHub1 productionActive)) = Map.lookup "packaging-production-active" ctrlMaps'
 
                   let FontSet{..} = fontSet
                   pushFont msyhlFont
@@ -457,19 +461,31 @@ overLord' g sg = proc oi -> do
                   setNextWindowSize size ImGuiCond_Once
                   bracket_ (begin3 "识别结果") end $ do
 
-                    when (isEvent approach) $ do
+                    when (isEvent approach) $ flip finally (productionActive $=! False) $ do
                       productEnabled <- get productGuardSetting
                       packagingEnabled <- get packagingGuardSetting
-                      let expected = fmap (\marker ->
+                      let packagingRuntime = PK.globalPackagingTextRuntime
+                      (liveTextEnabled, livePreset) <- PK.packagingEnabledAndPreset packagingRuntime
+                      PK.syncPackagingTextSettings packagingRuntime liveTextEnabled livePreset
+                      liveRevision <- PK.packagingSettingsRevision packagingRuntime
+                      let textEnabled = maybe liveTextEnabled productionPackagingEnabled inspection
+                          textPreset = maybe livePreset productionPackagingPreset inspection
+                          textResult = inspection >>= productionPackagingResult
+                          pairResult = productionBarcodePair <$> inspection
+                          expected = fmap (\marker ->
                             (printf ("%0" ++ show (abs (serStart marker - serEnd marker)) ++ "d") (serBody marker),
                              serStart marker, serEnd marker)) seq
                           decision = maybe (ProductionRejected "无效的双条码检测结果")
-                            (decideBarcodePair productEnabled packagingEnabled expected) inspection
+                            (decideCombinedProduction productEnabled packagingEnabled liveTextEnabled liveRevision expected) inspection
                           logVerdict passed reason = PL.recordProduction $ (PL.productionEvent "Barcode+Sequence+Barcode" passed)
                             { PL.eventBarcode = curSerial
-                            , PL.eventPackagingBarcode = maybe "" (barcodeDecoded . packagingBarcode) inspection
-                            , PL.eventGuard = Just productEnabled, PL.eventReverse = Just b11
-                            , PL.eventPackagingGuard = Just packagingEnabled
+                            , PL.eventPackagingBarcode = maybe "" (barcodeDecoded . packagingBarcode) pairResult
+                            , PL.eventGuard = barcodeGuardEnabled . productBarcode <$> pairResult
+                            , PL.eventReverse = Just b11
+                            , PL.eventPackagingGuard = barcodeGuardEnabled . packagingBarcode <$> pairResult
+                            , PL.eventPackagingTextGuard = Just textEnabled
+                            , PL.eventPackagingDetected = maybe "" PK.packagingRecognizedText textResult
+                            , PL.eventPackagingPreset = textPreset
                             , PL.eventReason = reason }
                           reject reason = do
                             logVerdict False reason
@@ -482,14 +498,15 @@ overLord' g sg = proc oi -> do
                         SequenceUnconfigured -> PD.finishDebugTrigger
                         SequenceMismatched -> reject "产品条码顺号不连续"
                         SequenceMatched -> do
-                          logVerdict True "双条码检测通过"
+                          let message = if textEnabled then "双条码、顺号及包装盒文字比对通过" else "双条码检测通过；包装盒文字比对关闭"
+                          logVerdict True message
                           case seq of
                             Just marker -> refSeq $=! Just (marker {serBody = serBody marker + (if b11 then -1 else 1)})
                             Nothing -> return ()
                           ocrState $=! OcrPass
                           modifyIORef' ok (+1)
                           modbusOk
-                          atomically $ writeTChan collect_batch ("OK 双条码检测通过 " ++ curSerial ++ "\n")
+                          atomically $ writeTChan collect_batch ("OK " ++ message ++ " " ++ curSerial ++ "\n")
 
                     text $ T.pack $ case seq of
                       Nothing -> "未设置起始号"
@@ -777,6 +794,7 @@ saveConfig' sg = proc oi -> do
                   sameLine
                   showHelp msyhlFont "保存当前配置的所有参数，如果临时调整了参数，想进行快速还原，可以按x键"
                   when clicked $ do
+                    PK.persistPackagingTextSettings PK.globalPackagingTextRuntime
                     withFile ("/dev/shm/doublebarcode/config" ++ show (val+1) ++ ".scm") WriteMode $ \handle -> do
                       hPrintf handle "(begin\n"
                       hPrintf handle configTemplate1 ("camera-param-gamma"::String) (b10::Float)
@@ -818,13 +836,13 @@ saveConfig' sg = proc oi -> do
     trackInt = sscan (\(acc, change) a-> if a /= acc then (a, True) else (a, False)) (1, False)
 
 
-barcodeOCR :: BarcodePairRuntime (Mat ('S ['D, 'D]) ('S 3) ('S Word8)) -> SF GameInput ChainSF
-barcodeOCR runtime = myAux Init
+barcodeOCR :: BarcodePairRuntime (Mat ('S ['D, 'D]) ('S 3) ('S Word8)) -> DualBarcodeProductionRuntime -> SF GameInput ChainSF
+barcodeOCR runtime productionRuntime = myAux Init
   where
-    myAux sg = dSwitch (barcodeOCR' runtime sg) myAux
+    myAux sg = dSwitch (barcodeOCR' runtime productionRuntime sg) myAux
 
-barcodeOCR' :: BarcodePairRuntime (Mat ('S ['D, 'D]) ('S 3) ('S Word8)) -> Stage -> SF GameInput (ChainSF, Event Stage)
-barcodeOCR' runtime sg = proc oi -> do
+barcodeOCR' :: BarcodePairRuntime (Mat ('S ['D, 'D]) ('S 3) ('S Word8)) -> DualBarcodeProductionRuntime -> Stage -> SF GameInput (ChainSF, Event Stage)
+barcodeOCR' runtime productionRuntime sg = proc oi -> do
   let (Just (RectItem4 (x,y,w,h))) = Map.lookup "barcode-region-select" (giCtrl oi)
       (Just (PinItem1 b20)) = Map.lookup "barcode-collapse-enabled" (giCtrl oi)
       (Just (PinItem1 b21)) = Map.lookup "trigger-batchocr-operation" (giCtrl oi)
@@ -864,30 +882,27 @@ barcodeOCR' runtime sg = proc oi -> do
                       (Just (TrigHub1 tr)) = Map.lookup "barcode-ocr-trigger" ctrlMaps'
                       (Just (TrigHub1 plc)) = Map.lookup "serial-number-plc-modbus-trigger" ctrlMaps'
                       (Just (PinHub1 enable)) = Map.lookup "opencv-canny-enable" ctrlMaps'
+                      (Just (CompHub1 seq)) = Map.lookup "serial-number-sequence-marker" ctrlMaps'
+                      (Just (PinHub1 productionActive)) = Map.lookup "packaging-production-active" ctrlMaps'
 
                   guardEnabled <- get guardSetting
                   packagingEnabled <- get packagingSetting
                   previousGuard <- getBarcodeGuardEnabled
                   when (guardEnabled /= previousGuard) $ do
                     setBarcodeGuardEnabled guardEnabled
+                    resetProductionLatch productionRuntime
                     atomically $ writeTChan collect (formatGuardSetting "产品" guardEnabled)
                   packagingImage <- takePackagingImage runtime
                   plc $=! Nothing
-                  completed <- pollBarcodePair runtime
+                  completed <- pollProductionInspection productionRuntime
                   case completed of
                     Nothing -> return ()
                     Just inspection -> do
+                      let pair = productionBarcodePair inspection
                       atomically $ do
-                        writeTChan collect_batch ("[产品] " ++ formatBarcodeResult (productBarcode inspection))
-                        writeTChan packagingLog ("[包装] " ++ formatBarcodeResult (packagingBarcode inspection))
-                      if barcodeGuardEnabled (productBarcode inspection) /= guardEnabled ||
-                         barcodeGuardEnabled (packagingBarcode inspection) /= packagingEnabled then do
-                        PD.finishDebugTrigger
-                        resetBarcodePair runtime
-                        atomically $ writeTChan collect_batch "[结果已丢弃] 双条码印字校验设置已改变，重新检测\n"
-                      else do
-                        completion <- encodeBarcodePairCompletion runtime inspection
-                        plc $=! Just completion
+                        writeTChan collect_batch ("[产品] " ++ formatBarcodeResult (productBarcode pair) ++ formatPackagingProduction inspection)
+                        writeTChan packagingLog ("[包装] " ++ formatBarcodeResult (packagingBarcode pair))
+                      plc $=! Just (show inspection)
 
                   when (isEvent isGen) $ do
                     print "I am in init2"
@@ -908,22 +923,83 @@ barcodeOCR' runtime sg = proc oi -> do
                   let subRect = toRect $ HRect (V2 ((round x)+(round b40)) ((round y)+(round b41))) (V2 (round (w/b10)) (round (h/b10)))
                       r = runExcept $ cvtColor rgb bgr (matFlip src FlipVertically) >>= (flip matSubRect) subRect >>= (\img-> return $ matFlip (matTranspose img) FlipVertically) >>= cvtColor bgr rgb >>= resize (ResizeRel $ pure (realToFrac b11)) InterLinear
                   triggered <- modbusTriggered
-                  when (PD.debugMode && triggered) $ do
-                    queued <- queueDebugBarcodePairWith inspectBarcode runtime guardEnabled packagingEnabled
-                      (either (const (Left "产品条码识别区域无效，请重新选择")) Right r) packagingImage
-                    unless queued $ do
-                      PD.finishDebugTrigger
-                      atomically $ writeTChan collect_batch "[调试] 双条码检测尚未结束，请等待结果后重试\n"
-                  case r of
-                    Left _ -> do
-                      tr $=! Nothing
-                      unless PD.debugMode $ queueBarcodePairWith inspectBarcode runtime guardEnabled packagingEnabled False "ng" src packagingImage
+                  let packagingRuntime = PK.globalPackagingTextRuntime
+                  (evaluatePackaging, testPackaging) <- atomicModifyIORef'
+                    (productionPackagingActions productionRuntime) (\actions -> ((False, False), actions))
+                  (textEnabled, packagingExpected) <- PK.packagingEnabledAndPreset packagingRuntime
+                  PK.syncPackagingTextSettings packagingRuntime textEnabled packagingExpected
+                  packagingCompletion <- PK.pollPackagingText packagingRuntime
+                  case packagingCompletion of
+                    Just (PK.PackagingTextCompleted production result) -> atomically $ writeTChan
+                      (if production then collect_batch else collect) $
+                        (if PK.packagingTextPassed result then "包装盒文字 OK " else "包装盒文字 NG ") ++ PK.packagingTextReason result ++
+                        " 预设=" ++ PK.packagingExpectedText result ++ " 识别=" ++ PK.packagingRecognizedText result ++ "\n"
+                    Just (PK.PackagingTextDiscarded _ _) -> atomically $ writeTChan collect_batch "[结果已丢弃] 包装盒文字比对设置已改变\n"
+                    Nothing -> pure ()
+                  let queueEvaluation = do
+                        crop <- packagingTextCrop packagingRuntime src
+                        recognize <- case crop of
+                          Left failure -> pure (ioError (userError failure))
+                          Right packageImage -> do
+                            snapshot <- cloneMatM packageImage
+                            ocrClient <- prepareOcr
+                            pure (predictChineseOcr snapshot ocrClient)
+                        queued <- PK.queuePackagingText packagingRuntime False packagingExpected recognize
+                        atomically $ writeTChan collect $
+                          if queued then "[评估] 已提交包装盒文字比对（GPU，PP-OCRv6 medium）\n"
+                                    else "[忙] 上一次文字比对尚未完成，请等待结果后重新触发\n"
+                  productionBusy <- get productionActive
+                  when evaluatePackaging $
+                    if productionBusy then atomically $ writeTChan collect
+                      "[忙] 生产检测尚未完成，请等待结果后评估\n"
+                    else queueEvaluation
+                  marker <- get seq
+                  workerBusy <- productionInspectionBusy productionRuntime
+                  let manualBusy = productionBusy || workerBusy
+                      manualProduction = testPackaging && isJust marker && not manualBusy
+                  when testPackaging $ do
+                    when (isNothing marker) $ atomically $ writeTChan collect
+                      "[检测] 请先设置条码起始号及顺号区域，再点击检测一次\n"
+                    when manualBusy $ atomically $ writeTChan collect
+                      "[忙] 上一次生产检测尚未完成，请等待结果后重试\n"
+                  decoded <- case r of
+                    Left _ -> tr $=! Nothing >> pure "ng"
                     Right labelImage -> do
-                      -- Decode only for the live range-selection preview. The
-                      -- asynchronous inspection is the production authority.
-                      decoded <- decodeBarcode labelImage
-                      tr $=! (if decoded == "ng" then Nothing else Just decoded)
-                      unless PD.debugMode $ queueBarcodePairWith inspectBarcode runtime guardEnabled packagingEnabled triggered decoded labelImage packagingImage
+                      value <- decodeBarcode labelImage
+                      tr $=! (if value == "ng" then Nothing else Just value)
+                      pure value
+                  let pulse = manualProduction || PD.debugMode
+                      productionTriggered = manualProduction || triggered
+                  previousLabel <- readIORef (productionLastLabel productionRuntime)
+                  when (not productionTriggered || decoded == "ng" || null decoded) $ resetProductionLatch productionRuntime
+                  let newLabel = decoded /= "ng" && not (null decoded) && Just (guardEnabled, packagingEnabled, decoded) /= previousLabel
+                  when (not productionBusy && not workerBusy && productionTriggered && (pulse || newLabel)) $ do
+                    -- Freeze both images and settings on the very same accepted
+                    -- trigger. The async task owns the entire production pair.
+                    revision <- PK.packagingSettingsRevision packagingRuntime
+                    barcodeSnapshot <- case r of
+                      Left _ -> pure (Left "条码识别区域无效，请重新选择")
+                      Right image -> Right <$> cloneMatM image
+                    packageSnapshot <- if textEnabled
+                      then packagingTextCrop packagingRuntime src >>= either (pure . Left) (fmap Right . cloneMatM)
+                      else pure (Left "包装盒文字比对关闭")
+                    packagingBarcodeSnapshot <- either (pure . Left) (fmap Right . cloneMatM) packagingImage
+                    ocrClient <- prepareOcr
+                    let inspect = inspectBarcodeRegionsWith inspectBarcode guardEnabled packagingEnabled
+                          barcodeSnapshot packagingBarcodeSnapshot
+                        recognize = case packageSnapshot of
+                          Left failure -> ioError (userError failure)
+                          Right image -> predictChineseOcr image ocrClient
+                    queued <- queueProductionInspection productionRuntime pulse productionTriggered decoded guardEnabled
+                      packagingEnabled textEnabled revision packagingExpected inspect recognize
+                    when queued $ do
+                      productionActive $=! True
+                      let (Just (OcrHub1 state)) = Map.lookup "batchocr-state-variable" ctrlMaps'
+                      state $=! OcrPending
+                      atomically $ writeTChan collect_batch $
+                        "[生产检测] 双条码及顺号 + " ++
+                        (if textEnabled then "包装盒文字比对开启：已调度GPU OCR，等待全部结果\n"
+                                             else "包装盒文字比对关闭：跳过包装盒OCR\n")
 
                   when (isEvent b21') $ do
                       let subRect = toRect $ HRect (V2 ((round x)+(round b40)) ((round y)+(round b41))) (V2 (round (w/b10)) (round (h/b10)))
@@ -959,7 +1035,7 @@ barcodeOCR' runtime sg = proc oi -> do
                       when changedGuard $ do
                         selected <- get guardSetting
                         setBarcodeGuardEnabled selected
-                        resetBarcodePair runtime
+                        resetProductionLatch productionRuntime
                         atomically $ writeTChan collect $
                           if selected then "[设置] 印字校验开启：印字必须包含完整条码内容\n"
                                       else "[设置] 印字校验关闭：仅解码产品条码；包装印字校验独立设置\n"
@@ -1184,13 +1260,13 @@ opencvCanny' sg = proc oi -> do
                   ), oe')
 
 
-serialNumOCR :: BarcodePairRuntime (Mat ('S ['D, 'D]) ('S 3) ('S Word8)) -> SF GameInput ChainSF2
-serialNumOCR runtime = myAux Init
+serialNumOCR :: BarcodePairRuntime (Mat ('S ['D, 'D]) ('S 3) ('S Word8)) -> DualBarcodeProductionRuntime -> SF GameInput ChainSF2
+serialNumOCR runtime productionRuntime = myAux Init
   where
-    myAux sg = dSwitch (serialNumOCR' runtime sg) myAux
+    myAux sg = dSwitch (serialNumOCR' runtime productionRuntime sg) myAux
 
-serialNumOCR' :: BarcodePairRuntime (Mat ('S ['D, 'D]) ('S 3) ('S Word8)) -> Stage -> SF GameInput (ChainSF2, Event Stage)
-serialNumOCR' runtime sg = proc oi -> do
+serialNumOCR' :: BarcodePairRuntime (Mat ('S ['D, 'D]) ('S 3) ('S Word8)) -> DualBarcodeProductionRuntime -> Stage -> SF GameInput (ChainSF2, Event Stage)
+serialNumOCR' runtime productionRuntime sg = proc oi -> do
   let (Just (RectItem4 (x,y,w,h))) = Map.lookup "serial-number-region-select" (giCtrl oi)
       (Just (PinItem1 b20)) = Map.lookup "serial-number-collapse-enabled" (giCtrl oi)
       (Just (PinItem1 b21)) = Map.lookup "trigger-batchocr-operation" (giCtrl oi)
@@ -1218,6 +1294,7 @@ serialNumOCR' runtime sg = proc oi -> do
                   let (Just (RectHub4 win)) = Map.lookup "serial-number-region-select" ctrlMaps'
                       (Just (PinHub1 col)) = Map.lookup "serial-number-collapse-enabled" ctrlMaps'
                       (Just (TexIdHub1 texId)) = Map.lookup "serial-number-ocr-region" ctrlMaps'
+                      (Just (TexIdHub1 packagingTexId)) = Map.lookup "packaging-text-ocr-region" ctrlMaps'
                       (Just (DragHub1 ratio)) = Map.lookup "serial-number-preview-zoom" ctrlMaps'
                       (Just (DragHub1 scale)) = Map.lookup "serial-number-scale-factor" ctrlMaps'
                       (Just (ChanHub1 submit)) = Map.lookup "serial-number-ocr-submit" ctrlMaps'
@@ -1227,6 +1304,10 @@ serialNumOCR' runtime sg = proc oi -> do
                       (Just (OcrHub1 ocrState)) = Map.lookup "batchocr-state-variable" ctrlMaps'
                       (Just (DragHub2 rx)) = Map.lookup "serial-number-ocr-start" ctrlMaps'
                       (Just (PinHub1 packagingSetting)) = Map.lookup "packaging-printed-text-guard" ctrlMaps'
+
+                  actions <- renderPackagingTextPreview PK.globalPackagingTextRuntime
+                    packagingTexId (msyhlFont fontSet) src
+                  writeIORef (productionPackagingActions productionRuntime) actions
 
                   packagingEnabled <- get packagingSetting
                   previousPackaging <- getPackagingGuardEnabled

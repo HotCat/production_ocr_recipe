@@ -37,7 +37,7 @@ import OpenCV.TypeLevel
 
 import System.Environment
 import Control.Monad
-import OcrTiming (timeOcrRequestWithAngleCls)
+import OcrTiming (timeOcrRequestWithAngleCls, timeGpuChineseOcrRequest)
 import Control.Concurrent.STM
 import Language.Scheme.Types
 import qualified Control.Exception as E
@@ -100,7 +100,7 @@ C.using "namespace cv"
 
 C.verbatim [r|
 // Contexts can be shared by threads; each request owns its own REQ socket.
-static char* requestPaddleOcr(const cv::Mat& image, const char* endpoint) {
+static char* requestPaddleOcr(const cv::Mat& image, const char* endpoint, const char* profile, bool forceGpu) {
   std::string response;
   try {
     std::vector<unsigned char> png;
@@ -131,9 +131,12 @@ static char* requestPaddleOcr(const cv::Mat& image, const char* endpoint) {
       else if (std::strcmp(setting, "0") != 0 && std::strcmp(setting, "false") != 0)
         throw std::runtime_error("PADDLEOCR_USE_ANGLE_CLS must be 0, 1, false or true");
     }
-    std::string header = std::string("{\"op\":\"recognize\",\"encoding\":\"png\",\"profile\":\"legacy_en\",\"use_angle_cls\":")
-      + (useAngleCls ? "true}" : "false}");
-    const char* dispatch = std::getenv("PADDLEOCR_DISPATCH");
+    if (std::strcmp(profile, "legacy_en") != 0 && std::strcmp(profile, "chinese") != 0)
+      throw std::runtime_error("Unsupported OCR profile");
+    if (std::strcmp(profile, "chinese") == 0) useAngleCls = false;
+    std::string header = std::string("{\"op\":\"recognize\",\"encoding\":\"png\",\"profile\":\"") + profile +
+      "\",\"use_angle_cls\":" + (useAngleCls ? "true}" : "false}");
+    const char* dispatch = forceGpu ? "gpu" : std::getenv("PADDLEOCR_DISPATCH");
     if (!dispatch) dispatch = "cpu";
     if (std::strcmp(dispatch, "cpu") != 0 && std::strcmp(dispatch, "gpu") != 0 &&
         std::strcmp(dispatch, "auto") != 0)
@@ -181,12 +184,21 @@ prepareOcr = PPOCR . fromMaybe "tcp://127.0.0.1:5555" <$> lookupEnv "PADDLEOCR_E
 
 -- Use the shared service through the endpoint prepared at startup.
 predictOcr :: (Mat ('S ['D, 'D]) ('S 3) ('S Word8)) -> PPOCR -> IO String
-predictOcr img ocr = timeOcrRequestWithAngleCls $ do
+predictOcr img ocr = predictOcrUsing "legacy_en" False img ocr
+
+-- Packaging text uses the same PP-OCRv6 medium Chinese profile as the
+-- engraving comparator and explicitly requests the serial GPU worker.
+predictChineseOcr :: (Mat ('S ['D, 'D]) ('S 3) ('S Word8)) -> PPOCR -> IO String
+predictChineseOcr = predictOcrUsing "chinese" True
+
+predictOcrUsing :: String -> Bool -> (Mat ('S ['D, 'D]) ('S 3) ('S Word8)) -> PPOCR -> IO String
+predictOcrUsing profile forceGpu img ocr = (if forceGpu then timeGpuChineseOcrRequest else timeOcrRequestWithAngleCls) $ do
   let endpoint = ppoEndpoint ocr
+      forceGpuInt = if forceGpu then 1 else 0
   -- A safe FFI call lets other Haskell threads run while ZeroMQ waits.
-  let request = withPtr img $ \imgPtr -> withCString endpoint $ \endpointPtr ->
+  let request = withPtr img $ \imgPtr -> withCString endpoint $ \endpointPtr -> withCString profile $ \profilePtr ->
         [C.block| char* {
-          return requestPaddleOcr(*$(Mat * imgPtr), $(char* endpointPtr));
+          return requestPaddleOcr(*$(Mat * imgPtr), $(char* endpointPtr), $(char* profilePtr), $(int forceGpuInt));
         }|]
   E.bracket request free $ \result -> do
     when (result == nullPtr) $

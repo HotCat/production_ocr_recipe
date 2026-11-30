@@ -107,6 +107,7 @@ mkInitAndGetTimeInput env newInput ctrlMaps = do
     refPin5 <- newIORef False
     refPin6 <- newIORef False
     refPin7 <- newIORef False
+    refProductionActive <- newIORef False
 
     refOk1 <- newIORef 0
     refNg1 <- newIORef 0
@@ -134,6 +135,7 @@ mkInitAndGetTimeInput env newInput ctrlMaps = do
     texId1 <- makeTexture
     texId2 <- makeTexture
     texId3 <- makeTexture
+    texIdPackaging <- makeTexture
 
     refChan1 <- newTChanIO
     refChan2 <- newTChanIO
@@ -177,6 +179,7 @@ mkInitAndGetTimeInput env newInput ctrlMaps = do
           modifyIORef' ctrlMaps (\ctrls-> Map.insert "opencv-canny-threshold2" (DragHub1 refSlider9) ctrls)
           
           modifyIORef' ctrlMaps (\ctrls-> Map.insert "opencv-canny-enable" (PinHub1 refPin1) ctrls)
+          modifyIORef' ctrlMaps (\ctrls-> Map.insert "packaging-production-active" (PinHub1 refProductionActive) ctrls)
           modifyIORef' ctrlMaps (\ctrls-> Map.insert "serial-number-collapse-enabled" (PinHub1 refPin2) ctrls)
           modifyIORef' ctrlMaps (\ctrls-> Map.insert "barcode-collapse-enabled" (PinHub1 refPin3) ctrls)
           modifyIORef' ctrlMaps (\ctrls-> Map.insert "trigger-batchocr-operation" (PinHub1 refPin4) ctrls)
@@ -200,6 +203,7 @@ mkInitAndGetTimeInput env newInput ctrlMaps = do
           modifyIORef' ctrlMaps (\ctrls-> Map.insert "barcode-region-select" (RectHub4 refRect2) ctrls)
           modifyIORef' ctrlMaps (\ctrls-> Map.insert "motion-region-select" (RectHub4 refRect3) ctrls)
           
+          modifyIORef' ctrlMaps (\ctrls-> Map.insert "packaging-text-ocr-region" (TexIdHub1 texIdPackaging) ctrls)
           modifyIORef' ctrlMaps (\ctrls-> Map.insert "serial-number-ocr-region" (TexIdHub1 texId1) ctrls)
           modifyIORef' ctrlMaps (\ctrls-> Map.insert "barcode-ocr-region" (TexIdHub1 texId2) ctrls)
           modifyIORef' ctrlMaps (\ctrls-> Map.insert "motion-sense-region" (TexIdHub1 texId3) ctrls)

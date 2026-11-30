@@ -108,13 +108,21 @@ queue time. Per-app JSON `ocr_dispatch` selects `cpu`, `gpu` or `auto` without
 adding operator UI controls. See [GPU dispatch and offline deployment](docs/GPU_OCR_DEPLOYMENT.md)
 for the isolated CUDA runtime and portable service/model bundle.
 
-Each request selects its model profile. `Engraving+Compare` uses the existing
-Chinese-capable pipeline; the other four applications use the original
+Each request selects its model profile. `Engraving+Compare` uses the Chinese
+PP-OCRv6 medium pipeline; the other four applications' primary checks use the original
 `ch_PP-OCRv3_det_infer` + `en_PP-OCRv3_rec_infer` weights, with angle
 classification disabled. Import the legacy weights/dictionary once as described
 in the service README; they are stored under the service's own `.cache`, so
 the old Debian disk is not a runtime dependency. Rebuild clients when upgrading
 from the old protocol so `Engraving+Compare` sends its explicit Chinese profile.
+
+The four production applications also provide an optional **包装盒文字比对**
+ROI with its own preset. This extra check always requests Chinese v6 medium
+on the GPU, independently of the primary check's JSON dispatch policy. When
+enabled, the normalized preset must occur in the recognized package text before
+the combined production verdict can pass. It defaults off until calibrated.
+See the [production PC handoff note](docs/PRODUCTION_T4_PACKAGING_HANDOFF.md)
+for source updates, Tesla T4 selection, calibration and acceptance checks.
 
 ```sh
 services/paddleocr_service/run.sh

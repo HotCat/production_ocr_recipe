@@ -1,6 +1,6 @@
 -- Request timing belongs in the client's stderr, captured by the launcher's
 -- runtime log. The plain-text OCR service protocol remains unchanged.
-module OcrTiming (timeOcrRequest, timeOcrRequestWithAngleCls) where
+module OcrTiming (timeOcrRequest, timeOcrRequestWithAngleCls, timeGpuChineseOcrRequest) where
 
 import Control.Exception
 import qualified Data.ByteString.Char8 as BS
@@ -29,9 +29,17 @@ timeOcrRequestWithAngleCls action = do
   timedRequest (" use_angle_cls=" ++ enabled) action
 
 timedRequest :: String -> IO String -> IO String
-timedRequest options action = mask $ \restore -> do
+timedRequest = timedRequestOn Nothing
+
+-- A secondary Chinese check explicitly requests GPU even if the app's primary
+-- barcode OCR uses CPU. Report that actual request policy in the launcher log.
+timeGpuChineseOcrRequest :: IO String -> IO String
+timeGpuChineseOcrRequest = timedRequestOn (Just "gpu") " profile=chinese use_angle_cls=false"
+
+timedRequestOn :: Maybe String -> String -> IO String -> IO String
+timedRequestOn dispatchOverride options action = mask $ \restore -> do
   configuredDispatch <- lookupEnv "PADDLEOCR_DISPATCH"
-  let dispatch = maybe "cpu" id configuredDispatch
+  let dispatch = maybe (maybe "cpu" id configuredDispatch) id dispatchOverride
   start <- getMonotonicTimeNSec
   outcome <- try (restore action) :: IO (Either SomeException String)
   finish <- getMonotonicTimeNSec

@@ -27,3 +27,4 @@ else
   "$test_dir/guard-tests"
   "$test_python" tests/test_barcode_guard.py --binary bin/Camera
 fi
+sh tests/run_barcode_production_tests.sh

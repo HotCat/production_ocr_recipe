@@ -41,6 +41,12 @@ are preserved during updates: set `Engraving+Compare`'s `ocr_dispatch` to
 `use_angle_cls` remains independent and supported only for the four English
 clients. No launcher UI controls were added for either setting.
 
+The four clients' optional **包装盒文字比对** checks explicitly request
+`profile=chinese dispatch=gpu`, independent of their primary-check policy.
+They use PP-OCRv6 medium and require a calibrated ROI/preset and an enabled
+checkbox. For production updates and stable Tesla T4 UUID selection, use the
+[production PC handoff note](PRODUCTION_T4_PACKAGING_HANDOFF.md).
+
 Restart the launcher after a code upgrade. After editing JSON, click
 **重新读取配置**, then close/relaunch the affected app to apply its policy.
 Already running apps keep their launch-time settings. The launcher explicitly
@@ -184,7 +190,8 @@ RTX 3090 and NVIDIA 535.309.01. Checks completed:
 - Real `auto` Chinese OCR succeeded on CPU when CUDA was unavailable; explicit
   `gpu` returned an error without repeating the inspection.
 
-**Real GPU inference remains unvalidated on this boot.** Direct `libcuda`
+The following records an earlier driver failure during initial implementation;
+it is historical, not the current GPU validation status. Direct `libcuda`
 initialization returns error 999, despite `nvidia-smi` seeing the card. The
 kernel journal records suspend/resume and an NVIDIA Xid 31 MMU fault. Reloading
 `nvidia_uvm` was refused because the module was in use; administrator access
@@ -195,3 +202,15 @@ After reboot, run the CUDA probe, check service `op=status` for a ready GPU
 worker and run the benchmark above with production regions. GPU latency, peak
 VRAM use and physical RTX 3070/3080 operation must be checked then. No measured
 GPU performance or 8 GiB memory guarantee is claimed by these CPU tests.
+
+### Packaging verification update (2026-11-30)
+
+Subsequent real GPU inference succeeded on the RTX3090 and Tesla T4; the user
+tested both cards. The four packaging-preview client tests passed against the
+GPU service on this development PC, with generated-label samples around
+32–38 ms. These samples do not replace production-image benchmarks or certify
+RTX3070/3080 memory headroom. All four updated applications built successfully;
+their production scheduler tests check combined verdicts, frozen settings,
+disabled guards and failure paths. SQLite integration tests check additive
+schema migration, package fields and preservation of existing records. Physical
+camera/PLC production acceptance must be completed on the destination PC.

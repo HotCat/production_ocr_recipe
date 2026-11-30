@@ -33,3 +33,6 @@ else
   "$test_python" tests/test_barcode_guard.py --binary bin/Camera
   "$test_python" tests/test_dual_barcode.py --binary bin/Camera
 fi
+
+# Exercise the same three-region scheduler used by production/debug triggers.
+sh tests/run_barcode_production_tests.sh

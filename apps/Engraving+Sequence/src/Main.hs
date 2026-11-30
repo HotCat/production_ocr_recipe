@@ -58,6 +58,7 @@ import           Control.Monad
 import           Control.Concurrent
 import           Animate
 import           Object
+import           EngravingProduction (newEngravingProductionRuntime)
 import           ObjectBehavior
 import           Parser
 
@@ -411,6 +412,7 @@ mainGui = do
         g <- newStdGen
         bs <- newBackgroundSubtractorMOG2 Nothing Nothing Nothing
         ocr <- prepareOcr
+        productionRuntime <- newEngravingProductionRuntime
 
         reactimate init
                    (\refresh -> PF.measure performance "input" (getTimeInput refresh))
@@ -478,7 +480,7 @@ mainGui = do
                            return True
                          else return False
                    )
-                   (parseKeyInput >>> combineAll g)
+                   (parseKeyInput >>> combineAll g productionRuntime)
  
         glDeleteProgram shaderProgram
         glDeleteVertexArrays 1 vaoPtr

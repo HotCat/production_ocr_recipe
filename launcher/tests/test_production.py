@@ -101,6 +101,20 @@ class ProductionTests(unittest.TestCase):
         with history.connect() as db:
             with self.assertRaises(sqlite3.OperationalError): db.execute('DELETE FROM production_events')
 
+    def test_packaging_text_columns_are_searchable(self):
+        path = self.root / (APPLICATIONS[0] + '.sqlite3')
+        with sqlite3.connect(path) as db:
+            db.executescript((SCHEMA_DIRECTORY / 'events.sql').read_text())
+            db.execute('''INSERT INTO production_events(app,occurred_at_us,timestamp_utc,timestamp_local,local_date,result,
+                packaging_text_guard,packaging_detected_text,packaging_preset_text,reason)
+                VALUES(?,?,?,?,?,?,?,?,?,?)''',
+                (APPLICATIONS[0],self.now,'2026-11-17T00:00:00Z','2026-11-17T08:00:00+0800','2026-11-17','NG',
+                 1,'外包装客服电话:96008','客服电话：96008','包装盒文字未包含预设文字'))
+        row = ProductionHistory(APPLICATIONS[0], self.root).query('2026-11-17','2026-11-17','NG','外包装')['rows'][0]
+        self.assertEqual(row['packaging_text_guard'], 1)
+        self.assertEqual(row['packaging_preset_text'], '客服电话：96008')
+        self.assertIn('包装盒文字', row['reason'])
+
     def test_empty_history_does_not_create_an_event_database(self):
         history=ProductionHistory(APPLICATIONS[0],self.root)
         self.assertEqual(history.query('2026-11-17','2026-11-17')['total'],0)
@@ -134,6 +148,10 @@ class HaskellWriterTests(unittest.TestCase):
                     self.assertEqual(row['bank'],'未来银行')
                     self.assertEqual(row['reverse'],0)
                     self.assertEqual(row['integrity_guard'],1)
+                    self.assertEqual(row['packaging_text_guard'],1)
+                    self.assertEqual(row['packaging_preset_text'],'客服电话：96008')
+                    self.assertEqual(row['packaging_detected_text'],'外包装客服电话:96008')
+                    self.assertEqual(row['reason'],'包装盒文字未匹配')
                     stamp=datetime.fromisoformat(row['timestamp_utc'].replace('Z','+00:00'))
                     self.assertLess(abs(stamp.timestamp()*1_000_000-row['occurred_at_us']),2)
                     self.assertEqual(datetime.fromisoformat(row['timestamp_local']).date().isoformat(),row['local_date'])
@@ -142,10 +160,17 @@ class HaskellWriterTests(unittest.TestCase):
 
     def test_debug_rows_marked_and_existing_database_migrates_losslessly(self):
         app = APPLICATIONS[0]
-        # Simulate a database from the previous release (no debug_mode column).
+        # Simulate an older database without debug or packaging-text columns.
         old_schema = (SCHEMA_DIRECTORY / 'events.sql').read_text().replace(
             ' debug_mode INTEGER NOT NULL DEFAULT 0 CHECK(debug_mode IN (0,1)),\n', '')
         self.assertNotIn('debug_mode', old_schema)
+        for column in (
+            ' packaging_text_guard INTEGER CHECK(packaging_text_guard IN (0,1)),\n',
+            " packaging_detected_text TEXT NOT NULL DEFAULT '',\n",
+            " packaging_preset_text TEXT NOT NULL DEFAULT '',\n",
+        ):
+            self.assertIn(column, old_schema)
+            old_schema = old_schema.replace(column, '')
         with sqlite3.connect(self.root / (app + '.sqlite3')) as db:
             db.execute(old_schema)
             db.execute("INSERT INTO production_events(app,occurred_at_us,timestamp_utc,timestamp_local,local_date,result,barcode) VALUES(?,1,'old','old','2026-11-17','OK','原条码')", (app,))
@@ -155,6 +180,8 @@ class HaskellWriterTests(unittest.TestCase):
         with ProductionHistory(app,self.root).connect() as db:
             rows = db.execute('SELECT result,barcode,debug_mode FROM production_events ORDER BY id').fetchall()
             self.assertEqual([tuple(row) for row in rows], [('OK','原条码',0),('OK','SAME001',1),('NG','SAME001',1)])
+            migrated = db.execute('SELECT packaging_text_guard,packaging_detected_text,packaging_preset_text FROM production_events ORDER BY id').fetchall()
+            self.assertEqual([tuple(row) for row in migrated], [(None,'','')] * 3)
         # A production restart must mark only its new records as production.
         self.environment['OCR_DEBUG_MODE'] = '0'
         self.assertEqual(self.run_probe(app).returncode, 0)

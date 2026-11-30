@@ -17,6 +17,9 @@ CREATE TABLE IF NOT EXISTS production_events (
  integrity_guard INTEGER CHECK(integrity_guard IN (0,1)),
  reverse INTEGER CHECK(reverse IN (0,1)),
  packaging_integrity_guard INTEGER CHECK(packaging_integrity_guard IN (0,1)),
+ packaging_text_guard INTEGER CHECK(packaging_text_guard IN (0,1)),
+ packaging_detected_text TEXT NOT NULL DEFAULT '',
+ packaging_preset_text TEXT NOT NULL DEFAULT '',
  debug_mode INTEGER NOT NULL DEFAULT 0 CHECK(debug_mode IN (0,1)),
  reason TEXT NOT NULL DEFAULT ''
 )

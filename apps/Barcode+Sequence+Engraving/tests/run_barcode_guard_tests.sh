@@ -27,3 +27,6 @@ else
   "$test_dir/guard-tests"
   "$test_python" tests/test_barcode_guard.py --binary bin/Camera
 fi
+
+# Same barcode/engraving/packaging scheduler used by physical and debug triggers.
+sh tests/run_combined_production_tests.sh

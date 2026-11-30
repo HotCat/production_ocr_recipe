@@ -87,6 +87,7 @@ import           Text.RawString.QQ
 import           Text.Printf
 import           Barcode
 import           BarcodeGuard
+import           BarcodeProduction
 import qualified TextRecog
 
 import Data.StateVar
@@ -408,7 +409,7 @@ mainGui = do
           LSV.setVar env "all-controls-references" (AllConfigs ctrlMaps)
 
         g <- newStdGen
-        barcodeRuntime <- newBarcodeRuntime
+        barcodeRuntime <- newBarcodeProductionRuntime
 
         reactimate init
                    (\refresh -> PF.measure performance "input" (getTimeInput refresh))

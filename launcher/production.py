@@ -129,7 +129,15 @@ class ProductionHistory:
             clause += ' AND result=?'
             parameters.append(result)
         if search:
-            fields = ['barcode', 'packaging_barcode', 'serial_number', 'detected_text', 'preset_text', 'bank', 'reason']
+            fields = ['barcode', 'packaging_barcode', 'serial_number', 'detected_text', 'preset_text',
+                      'packaging_detected_text', 'packaging_preset_text', 'bank', 'reason']
+            # History queries stay read-only; old app versions are migrated by
+            # the database writer when they next initialize the event store.
+            with closing(self.connect()) as connection:
+                present = {row['name'] for row in connection.execute("PRAGMA table_info(production_events)")}
+            fields = [field for field in fields if field in present]
+            if not fields:
+                return {'rows': [], 'total': 0, 'ok': 0, 'ng': 0}
             clause += ' AND (' + ' OR '.join('instr(' + field + ',?)>0' for field in fields) + ')'
             parameters += [search] * len(fields)
         with closing(self.connect()) as connection:

@@ -25,6 +25,60 @@ are retained as `configN.scm.before-printed-text-guard` beside those profiles.
 The full camera image continues to be displayed; the recognition workers receive
 the selected label image.
 
+## Packaging preset text (包装盒文字比对)
+
+Open **参数设置 → 包装盒文字比对** to open **包装盒预览**, the same visual
+calibration surface used by `Engraving+Compare`. Move and resize that window
+over the camera text to select its independent ROI. **ratio** controls preview
+magnification, **scale** enlarges the OCR input, and **offSet** moves the source
+region. The displayed pixels are the pixels used for OCR, including at ratio > 1.
+
+Enter **预设文字**, then click **评估** to inspect the text without changing
+production counts or writing PLC registers. This also works while the extra
+guard is disabled. **启用包装盒文字比对** defaults to off; enable it after
+calibration to require the recognized packaging text to contain the preset
+(ignoring whitespace and treating `：` and `:` as equivalent).
+
+**检测一次** runs the complete barcode/continuity inspection and the enabled
+packaging guard, just like a PLC production trigger. Set the starting sequence
+first. A failed packaging check produces NG and prevents sequence advancement.
+The guard, preset, detected text and failure reason are included in production
+history. A held PLC trigger does not repeatedly launch packaging OCR, and a
+production cycle owns its result until its final verdict.
+
+Each trigger now creates one combined inspection with a unique ID. Barcode
+recognition and enabled packaging OCR run together; no result is published to
+the production verdict until both have completed. The result contains the
+packaging enable state, preset and recognized text for that product. An old
+evaluation result cannot authorize production. Changes to the packaging
+settings during a cycle reject that cycle, including disabling the guard while
+its OCR is running. The result indicator is yellow while waiting.
+
+The console explicitly prints either **包装盒文字比对开启：已调度GPU OCR** or
+**包装盒文字比对关闭：跳过包装盒OCR** for each accepted trigger. Check
+**启用包装盒文字比对** to include it in production; expanding the header alone
+does not enable the guard. Toggling that checkbox saves its state immediately.
+
+**保存参数** also saves the new window geometry, ratio, scale, offset, preset
+and enable state to `~/ocrconfigs/sequence/packaging-text.cfg`. Reopen the app
+through the launcher or `scripts/run-app.sh` to restore them. This is a separate
+per-app text configuration; it does not replace the existing sequence profiles.
+
+This check requests the Chinese PP-OCRv6 medium profile on the GPU worker,
+independently of the barcode client's CPU/GPU dispatch setting. The launcher's
+runtime log reports `profile=chinese dispatch=gpu` and the request duration.
+
+The rendering/crop regression test does not open a camera or connect to a PLC:
+
+```sh
+cd apps/Barcode+Sequence
+tests/run_packaging_preview_tests.sh
+# Also exercise the live GPU OCR service on a generated Chinese label:
+tests/run_packaging_preview_tests.sh --real
+# Simulated trigger, combined verdict, delayed OCR, NG and held-trigger tests:
+tests/run_barcode_production_tests.sh
+```
+
 ## Log window
 
 `procBarcode` now returns a complete diagnostic on its corresponding `TChan

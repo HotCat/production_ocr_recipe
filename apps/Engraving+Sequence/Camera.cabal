@@ -15,6 +15,9 @@ executable Camera
     RuntimePerformance
     OcrTiming
     ProductionDebug
+    PackagingTextVerification
+    PackagingTextPreview
+    EngravingProduction
     Parser
     Animate
     IdentityList
