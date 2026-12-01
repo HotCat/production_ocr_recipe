@@ -4,7 +4,7 @@ from __future__ import annotations
 import copy
 from pathlib import Path
 
-from PySide6.QtCore import Qt, QTimer
+from PySide6.QtCore import Qt, QProcess, QTimer
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
     QCheckBox, QComboBox, QFormLayout, QFrame, QHBoxLayout, QLabel, QLineEdit,
@@ -16,6 +16,7 @@ from .config import ConfigStore, REPOSITORY, choices_for, launch_spec, parameter
 from .processes import AlreadyRunning, ProcessManager
 from .production import APPLICATIONS, ClockError, ProductionHistory, display_time
 from .history_ui import ProductionHistoryWindow
+from .gpu_monitor import format_gpu_status, parse_nvidia_smi_csv
 
 
 class LauncherWindow(QMainWindow):
@@ -67,6 +68,18 @@ class LauncherWindow(QMainWindow):
         self.clock_banner.setWordWrap(True)
         self.clock_banner.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         layout.addWidget(self.clock_banner)
+        self.gpu_banner = QLabel('GPU 状态：正在读取')
+        self.gpu_banner.setObjectName('gpuStatus')
+        self.gpu_banner.setWordWrap(True)
+        self.gpu_banner.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        self.gpu_banner.setToolTip('每 3 秒读取一次 nvidia-smi。温度达到 80°C 提醒、85°C 高温提示；这是运维提示，不代替设备厂商的温度规范。')
+        layout.addWidget(self.gpu_banner)
+        self.gpu_process = QProcess(self)
+        self.gpu_process.finished.connect(self._gpu_query_finished)
+        self.gpu_process.errorOccurred.connect(self._gpu_query_error)
+        self.gpu_timeout = QTimer(self)
+        self.gpu_timeout.setSingleShot(True)
+        self.gpu_timeout.timeout.connect(self._gpu_query_timeout)
         toolbar = QHBoxLayout()
         self.config_path = QLabel(str(store.path), objectName="muted")
         self.config_path.setWordWrap(True)
@@ -145,6 +158,43 @@ class LauncherWindow(QMainWindow):
         self.timer.timeout.connect(self.refresh_status)
         self.timer.start(750)
         self.refresh_status()
+        self.gpu_timer = QTimer(self)
+        self.gpu_timer.timeout.connect(self.refresh_gpu_status)
+        self.gpu_timer.start(3000)
+        self.refresh_gpu_status()
+
+    def refresh_gpu_status(self) -> None:
+        """Poll outside the UI thread; never let a stuck driver query freeze launch controls."""
+        if self.gpu_process.state() != QProcess.ProcessState.NotRunning:
+            return
+        self.gpu_process.start('nvidia-smi', [
+            '--query-gpu=index,name,temperature.gpu,utilization.gpu',
+            '--format=csv,noheader,nounits',
+        ])
+        self.gpu_timeout.start(5000)
+
+    def _gpu_query_finished(self, exit_code: int, exit_status) -> None:
+        self.gpu_timeout.stop()
+        if exit_code != 0 or exit_status != QProcess.ExitStatus.NormalExit:
+            self._set_gpu_status('GPU 温度：nvidia-smi 查询失败', '#b42318')
+            return
+        devices = parse_nvidia_smi_csv(bytes(self.gpu_process.readAllStandardOutput()).decode('utf-8', 'replace'))
+        message, color = format_gpu_status(devices)
+        self._set_gpu_status(message, color)
+
+    def _gpu_query_error(self, error) -> None:
+        if error == QProcess.ProcessError.FailedToStart:
+            self.gpu_timeout.stop()
+            self._set_gpu_status('GPU 温度：找不到 nvidia-smi', '#64748b')
+
+    def _gpu_query_timeout(self) -> None:
+        if self.gpu_process.state() != QProcess.ProcessState.NotRunning:
+            self.gpu_process.kill()
+            self._set_gpu_status('GPU 温度：nvidia-smi 查询超时', '#b42318')
+
+    def _set_gpu_status(self, message: str, color: str) -> None:
+        self.gpu_banner.setText(message)
+        self.gpu_banner.setStyleSheet(f'color: {color}; padding: 6px;')
 
     def program(self) -> dict | None:
         return next((p for p in self.config["programs"] if p["id"] == self.selected_id), None)
@@ -373,6 +423,11 @@ class LauncherWindow(QMainWindow):
     def closeEvent(self, event) -> None:
         if self.dirty_decision():
             self.timer.stop()
+            self.gpu_timer.stop()
+            self.gpu_timeout.stop()
+            if self.gpu_process.state() != QProcess.ProcessState.NotRunning:
+                self.gpu_process.kill()
+                self.gpu_process.waitForFinished(1000)
             event.accept()
         else:
             event.ignore()

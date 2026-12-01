@@ -33,6 +33,10 @@ class LauncherUiTests(unittest.TestCase):
         self.window = LauncherWindow(self.store, self.manager)
         self.window.show()
         self.app.processEvents()
+        self.window.gpu_timeout.stop()
+        if self.window.gpu_process.state().value != 0:
+            self.window.gpu_process.kill()
+            self.window.gpu_process.waitForFinished(1000)
 
     def tearDown(self):
         (self.root / 'stop').touch()
@@ -62,6 +66,12 @@ class LauncherUiTests(unittest.TestCase):
         self.assertEqual(ConfigStore(self.store.path).load()['programs'][0]['values']['modbus_host'], '10.0.0.10')
         texts = {button.text() for button in self.window.findChildren(QPushButton)}
         self.assertFalse(any(word in text for word in ['添加', '删除', '移除'] for text in texts))
+
+    def test_gpu_temperature_monitor_is_visible_and_does_not_block_launch_controls(self):
+        self.assertEqual(self.window.gpu_banner.objectName(), 'gpuStatus')
+        self.assertIn('GPU', self.window.gpu_banner.text())
+        self.assertTrue(self.window.launch_button.isEnabled())
+        self.assertTrue(self.window.gpu_timer.isActive())
 
     def test_reload_program_list_and_new_parameter_types_from_configuration_only(self):
         config = copy.deepcopy(self.store.data)

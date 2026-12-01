@@ -27,6 +27,18 @@ no Haskell compiler. The clients and their native SDK dependencies must already
 be installed. For offline installation, supply PySide6 wheels through your
 normal pip wheel cache/index provisioning.
 
+The launcher polls `nvidia-smi` every three seconds and shows each NVIDIA GPU's
+temperature and utilization in its top status area; GPU 0 is labeled as the
+primary card. At 80°C it shows a warning color and at 85°C a high-temperature
+color. These are operator alerts, not a substitute for the card's published
+thermal limits. If NVIDIA telemetry is unavailable, the launcher reports that
+instead of blocking the UI or preventing app launch. This requires the NVIDIA
+driver's `nvidia-smi` command; it does not control fan speed. The Tesla T4 is a
+passive server card, so provide strong directed airflow and verify sustained
+temperature under the real workload. A motherboard CPU-fan header may follow
+CPU temperature rather than GPU temperature; check the board's fan-control
+options before relying on it for T4 cooling.
+
 The default five entries use `scripts/run-app.sh`, which sets the working
 directory, seeds missing Scheme profiles and loads native libraries. After
 configuring non-system SDK paths with `scripts/configure-local.py`, its ignored
