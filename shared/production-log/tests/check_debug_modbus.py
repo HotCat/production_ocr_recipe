@@ -30,13 +30,18 @@ for debug in ['1', '0']:
                 connection.settimeout(5)
                 for expected, value in [(bytes([3,0,0,0,1]),77),
                                         (bytes([6,0,4,0,99]),None),
-                                        (bytes([6,0,2,0,88]),None),
+                                        (bytes([6,0,2,0,88]),'exception'),
                                         (bytes([3,0,0,0,1]),0)]:
                     header = receive(connection, 7)
                     length = struct.unpack('>H',header[4:6])[0]
                     payload = receive(connection, length-1)
                     assert header[6] == 17 and payload == expected, (header.hex(),payload.hex())
-                    response = payload if value is None else bytes([3,2])+struct.pack('>H',value)
+                    if value == 'exception':
+                        # A controller-side NG register rejection must be
+                        # visible in the production runtime log.
+                        response = bytes([0x86, 2])
+                    else:
+                        response = payload if value is None else bytes([3,2])+struct.pack('>H',value)
                     connection.sendall(header[:4]+struct.pack('>H',len(response)+1)+header[6:]+response)
         with ThreadPoolExecutor(max_workers=1) as pool:
             future = pool.submit(serve) if debug == '0' else None
@@ -44,6 +49,11 @@ for debug in ['1', '0']:
             assert result.returncode == 0, (result.stdout,result.stderr)
             if future:
                 future.result(timeout=10)
+                if prefix == 'BARCODE_SEQUENCE':
+                    assert '[Modbus] OK output acknowledged: holding register 4 = 99' in result.stderr, (result.stdout, result.stderr)
+                    assert '[Modbus] ERROR writing NG output: holding register 2 = 88' in result.stderr, (result.stdout, result.stderr)
+                    assert 'result=2' in result.stderr, (result.stdout, result.stderr)
+                    assert '2 Illegal Address' in result.stderr, (result.stdout, result.stderr)
             else:
                 try:
                     connection,_ = listener.accept()

@@ -551,7 +551,9 @@ inline int modbus::modbus_write_register(uint16_t address, const uint16_t &value
             set_bad_con();
             return BAD_CON;
         }
-        modbuserror_handle(to_rec, WRITE_COIL);
+        // Register writes use function 0x06. Checking the coil function code
+        // here hides Modbus exception responses to single-register writes.
+        modbuserror_handle(to_rec, WRITE_REG);
         if (err)
             return err_no;
         return 0;
@@ -673,10 +675,12 @@ inline void modbus::set_bad_input()
 inline void modbus::modbuserror_handle(const uint8_t *msg, int func)
 {
     err = false;
+    err_no = 0;
     error_msg = "NO ERR";
     if (msg[7] == func + 0x80)
     {
         err = true;
+        err_no = msg[8];
         switch (msg[8])
         {
         case EX_ILLEGAL_FUNCTION:

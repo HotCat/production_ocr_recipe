@@ -87,7 +87,12 @@ modbusOk = if PD.debugMode then do
   PD.finishDebugTrigger
  else do
  [CU.block| void {
-   mb.modbus_write_register(4, 99);
+   const int result = mb.modbus_write_register(4, 99);
+   if (result == 0 && !mb.err)
+     std::cerr << "[Modbus] OK output acknowledged: holding register 4 = 99\n";
+   else
+     std::cerr << "[Modbus] ERROR writing OK output: holding register 4 = 99; result="
+               << result << "; " << mb.error_msg << "\n";
  }|]
 
 
@@ -97,7 +102,12 @@ modbusNg = if PD.debugMode then do
   PD.finishDebugTrigger
  else do
  [CU.block| void {
-   mb.modbus_write_register(2, 88);
+   const int result = mb.modbus_write_register(2, 88);
+   if (result == 0 && !mb.err)
+     std::cerr << "[Modbus] NG output acknowledged: holding register 2 = 88\n";
+   else
+     std::cerr << "[Modbus] ERROR writing NG output: holding register 2 = 88; result="
+               << result << "; " << mb.error_msg << "\n";
  }|]
 
 

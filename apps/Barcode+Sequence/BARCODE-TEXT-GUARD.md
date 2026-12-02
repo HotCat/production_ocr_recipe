@@ -101,8 +101,21 @@ informational and do not independently operate the PLC.
 ## Runtime behavior
 
 The production PLC trigger still uses register 0 value 77; OK writes register 4
-value 99 and NG writes register 2 value 88. Capture and the raw selection preview
-remain responsive while a background task checks a triggered label. At most one
+value 99 and NG writes register 2 value 88. The launcher runtime log now prints
+`[Modbus] NG output acknowledged: holding register 2 = 88` after a successful
+Modbus response, or an `[Modbus] ERROR writing NG output ...` line with the
+controller/library error. An acknowledgment confirms the Modbus server accepted
+the register write; it does **not** prove the PLC ladder logic saw the expected
+register mapping or that the conveyor physically stopped. If the error line
+appears, check the PLC address/value, slave ID, connection and register access.
+If the acknowledgment appears but the conveyor continues, check the PLC logic,
+interlocks and conveyor stop conditions against holding register 2 = 88. Before
+this diagnostic was added, write results were ignored; the register-write
+exception check also used the coil function code, so PLC exception responses
+could be missed. That protocol check is corrected now.
+
+Capture and the raw selection preview remain responsive while a background task
+checks a triggered label. At most one
 production inspection is in flight. Holding the same trigger/label does not
 continuously repeat OCR; releasing the trigger, changing the decoded label, or
 losing and reacquiring the label rearms inspection. Keep a product available for
