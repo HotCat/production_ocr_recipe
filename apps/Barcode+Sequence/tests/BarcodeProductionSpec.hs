@@ -111,6 +111,10 @@ main = do
   _ <- waitResult latch
   repeated <- queueProductionInspection latch False True "AB-0012" False True 1 preset (pure barcode) (pure preset)
   assert "held PLC register cannot repeat OCR" (not repeated)
+  dropout <- queueProductionInspection latch False True "ng" False True 1 preset (pure barcode) (pure preset)
+  changed <- queueProductionInspection latch False True "AB-0013" False True 1 preset (pure barcode) (pure preset)
+  assert "decode dropout while trigger stays high cannot rearm" (not dropout)
+  assert "changed label while trigger stays high cannot queue second verdict" (not changed)
   _ <- queueProductionInspection latch False False "AB-0012" False True 1 preset (pure barcode) (pure preset)
   rearmed <- queueProductionInspection latch False True "AB-0012" False True 1 preset (pure barcode) (pure preset)
   assert "release rearms identical-label PLC inspection" rearmed

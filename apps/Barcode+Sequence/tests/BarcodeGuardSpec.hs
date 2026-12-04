@@ -146,6 +146,16 @@ main = do
   queueBarcodeInspectionWith slow runtime True True "123456" ()
   after <- readIORef invocations
   assert "held PLC trigger not duplicated" (after == 1)
+  -- A single frame can fail to decode while PLC register 0 remains 77. That
+  -- camera flicker must not clear the trigger-cycle latch and resubmit the same
+  -- barcode after its first verdict has already advanced the expected sequence.
+  queueBarcodeInspectionWith slow runtime True True "ng" ()
+  queueBarcodeInspectionWith slow runtime True True "123456" ()
+  afterDecodeFlicker <- readIORef invocations
+  assert "decoder flicker while trigger stays high cannot duplicate verdict" (afterDecodeFlicker == 1)
+  queueBarcodeInspectionWith slow runtime True True "654321" ()
+  afterChangedDecode <- readIORef invocations
+  assert "changed decode while trigger stays high cannot duplicate verdict" (afterChangedDecode == 1)
   queueBarcodeInspectionWith slow runtime True False "ng" ()
   queueBarcodeInspectionWith slow runtime True True "123456" ()
   within "rearmed worker" $ takeMVar entered

@@ -116,8 +116,14 @@ modbusNg = if PD.debugMode then do
 modbusTriggered :: IO Bool
 modbusTriggered = if PD.debugMode then PD.consumeDebugTrigger else (/= 0) <$> [C.block| int {
   uint16_t registers[1] = {0};
-  mb.modbus_read_holding_registers(0, 1, registers);
-  return registers[0] == 77 ? 1 : 0;
+  // A communication error is not evidence that the PLC lowered its trigger.
+  // Preserve the last successful level so a transient read failure cannot
+  // re-arm a completed item and emit a second verdict when register 0 recovers.
+  static bool lastSuccessfulTrigger = false;
+  const int status = mb.modbus_read_holding_registers(0, 1, registers);
+  if (status != 0) return lastSuccessfulTrigger ? 1 : 0;
+  lastSuccessfulTrigger = registers[0] == 77;
+  return lastSuccessfulTrigger ? 1 : 0;
 }|]
 
 modbusTrigger :: Mat ('S ['D, 'D]) ('S 3) ('S Word8) -> IO String
@@ -215,7 +221,10 @@ procBarcodeWith inspect policy submit receive = forever $ do
   putStr message
 
 -- Only one PLC inspection may be in flight. The GUI polls it instead of waiting
--- for the shared OCR service, and latches a label while register 0 remains 77.
+-- for the shared OCR service. The PLC trigger is a level: latch the first
+-- usable barcode until register 0 clears, even if later camera frames briefly
+-- fail to decode or show a different label. A decoder flicker must not turn one
+-- PLC cycle into a second verdict after the first verdict advances the sequence.
 data BarcodeRuntime = BarcodeRuntime
   { barcodePending :: IORef (Maybe (Async BarcodeResult))
   , barcodeLastLabel :: IORef (Maybe String)
@@ -248,15 +257,21 @@ queueBarcodeInspectionWith :: (Bool -> image -> IO BarcodeResult)
 queueBarcodeInspectionWith inspect runtime enabled triggered decoded image = do
   let label = if triggered && decoded /= "ng" && not (null decoded)
                 then Just decoded else Nothing
-  previous <- readIORef (barcodeLastLabel runtime)
   pending <- readIORef (barcodePending runtime)
-  case pending of
-    Just _ -> when (label == Nothing) $ writeIORef (barcodeLastLabel runtime) Nothing
-    Nothing -> do
-      writeIORef (barcodeLastLabel runtime) label
-      when (label /= Nothing && label /= previous) $ do
-        task <- async (inspect enabled image)
-        writeIORef (barcodePending runtime) (Just task)
+  if not triggered
+    then writeIORef (barcodeLastLabel runtime) Nothing
+    else do
+      previous <- readIORef (barcodeLastLabel runtime)
+      case (pending, previous, label) of
+        (Nothing, Nothing, Just current) -> do
+          -- Set the cycle latch before starting work; subsequent frames cannot
+          -- enqueue a duplicate while this inspection is running or complete.
+          writeIORef (barcodeLastLabel runtime) (Just current)
+          task <- async (inspect enabled image)
+          writeIORef (barcodePending runtime) (Just task)
+        -- Do not clear/rewrite the latch on an unreadable frame or a different
+        -- decode. The next low PLC sample is the only production re-arm.
+        _ -> pure ()
 
 -- A debug click owns one actual image/ROI failure and never waits for a
 -- decoded preview string. Missing barcode and invalid ROI must produce NG too.
@@ -278,8 +293,3 @@ queueDebugBarcodeInspectionWith inspect runtime enabled triggered image = when t
         Left reason -> pure (BarcodeResult enabled BarcodeReadError "" "" reason)
         Right snapshot -> inspect enabled snapshot
       writeIORef (barcodePending runtime) (Just task)
-
--- Setting changes invalidate the latch, so the current label is inspected again
--- under the new setting. An older unguarded result is rejected by decideProduction.
-resetBarcodeInspection :: BarcodeRuntime -> IO ()
-resetBarcodeInspection runtime = writeIORef (barcodeLastLabel runtime) Nothing
