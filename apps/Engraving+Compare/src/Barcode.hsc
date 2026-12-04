@@ -99,16 +99,14 @@ modbusTrigger = if PD.debugMode then do
   [C.block| char* {
     uint16_t read_holding_regs[16];
     read_holding_regs[0] = 0;
-    mb->modbus_read_holding_registers(0, 1, read_holding_regs);
-
-
-
+    // A failed read cannot prove that the PLC cleared its level-trigger.
+    // Keep the previous successful level to avoid a duplicate verdict when
+    // communications recover while the same product is still presented.
+    static bool lastSuccessfulTrigger = false;
+    const int status = mb->modbus_read_holding_registers(0, 1, read_holding_regs);
+    if (status == 0) lastSuccessfulTrigger = read_holding_regs[0] == 77;
     static std::string nop;
-    nop = "ng";
-
-    if(read_holding_regs[0] == 77) {
-      nop = "ok";
-    }
+    nop = lastSuccessfulTrigger ? "ok" : "ng";
     return (char*)nop.c_str();
 
   }|] >>= peekCAString

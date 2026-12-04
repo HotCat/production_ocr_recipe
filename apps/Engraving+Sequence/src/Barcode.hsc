@@ -98,14 +98,14 @@ modbusTrigger = if PD.debugMode then do
   [CU.block| char* {
     uint16_t read_holding_regs[16];
     read_holding_regs[0] = 0;
-    mb.modbus_read_holding_registers(0, 1, read_holding_regs);
-
+    // A communication error is not evidence that the PLC lowered its trigger.
+    // Preserve the last successful level so a transient read failure cannot
+    // re-arm a completed item when register 0 recovers.
+    static bool lastSuccessfulTrigger = false;
+    const int status = mb.modbus_read_holding_registers(0, 1, read_holding_regs);
+    if (status == 0) lastSuccessfulTrigger = read_holding_regs[0] == 77;
     static std::string nop;
-    nop = "ng";
-
-    if(read_holding_regs[0] == 77) {
-      nop = "ok";
-    }
+    nop = lastSuccessfulTrigger ? "ok" : "ng";
     return (char*)nop.c_str();
 
   }|] >>= peekCAString

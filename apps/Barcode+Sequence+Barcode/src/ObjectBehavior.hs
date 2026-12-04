@@ -890,7 +890,6 @@ barcodeOCR' runtime productionRuntime sg = proc oi -> do
                   previousGuard <- getBarcodeGuardEnabled
                   when (guardEnabled /= previousGuard) $ do
                     setBarcodeGuardEnabled guardEnabled
-                    resetProductionLatch productionRuntime
                     atomically $ writeTChan collect (formatGuardSetting "产品" guardEnabled)
                   packagingImage <- takePackagingImage runtime
                   plc $=! Nothing
@@ -971,7 +970,9 @@ barcodeOCR' runtime productionRuntime sg = proc oi -> do
                   let pulse = manualProduction || PD.debugMode
                       productionTriggered = manualProduction || triggered
                   previousLabel <- readIORef (productionLastLabel productionRuntime)
-                  when (not productionTriggered || decoded == "ng" || null decoded) $ resetProductionLatch productionRuntime
+                  -- Decoder dropouts do not mean the PLC cycle ended. The
+                  -- only successful low-trigger sample rearms a real PLC cycle.
+                  when (not productionTriggered) $ resetProductionLatch productionRuntime
                   let newLabel = decoded /= "ng" && not (null decoded) && Just (guardEnabled, packagingEnabled, decoded) /= previousLabel
                   when (not productionBusy && not workerBusy && productionTriggered && (pulse || newLabel)) $ do
                     -- Freeze both images and settings on the very same accepted
@@ -1035,7 +1036,6 @@ barcodeOCR' runtime productionRuntime sg = proc oi -> do
                       when changedGuard $ do
                         selected <- get guardSetting
                         setBarcodeGuardEnabled selected
-                        resetProductionLatch productionRuntime
                         atomically $ writeTChan collect $
                           if selected then "[设置] 印字校验开启：印字必须包含完整条码内容\n"
                                       else "[设置] 印字校验关闭：仅解码产品条码；包装印字校验独立设置\n"

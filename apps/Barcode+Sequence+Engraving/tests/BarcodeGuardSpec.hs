@@ -146,6 +146,10 @@ main = do
   queueBarcodeInspectionWith slow runtime True True "123456" ()
   after <- readIORef invocations
   assert "held PLC trigger not duplicated" (after == 1)
+  queueBarcodeInspectionWith slow runtime True True "ng" ()
+  queueBarcodeInspectionWith slow runtime True True "654321" ()
+  afterDecodeFlicker <- readIORef invocations
+  assert "decoder flicker while trigger stays high cannot duplicate verdict" (afterDecodeFlicker == 1)
   queueBarcodeInspectionWith slow runtime True False "ng" ()
   queueBarcodeInspectionWith slow runtime True True "123456" ()
   within "rearmed worker" $ takeMVar entered

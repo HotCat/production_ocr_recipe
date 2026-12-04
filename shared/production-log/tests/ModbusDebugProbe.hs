@@ -21,9 +21,11 @@ main = do
   if not D.debugMode then do
     D.requestDebugTrigger >>= check "production must reject simulated requests" . not
     readTrigger >>= check "real trigger register 77"
+    readTrigger >>= check "failed trigger read preserves high level"
     B.modbusOk
     B.modbusNg
     readTrigger >>= check "real trigger rearmed" . not
+    readTrigger >>= check "failed trigger read preserves low level" . not
   else do
     readTrigger >>= check "idle is low" . not
     -- Simultaneous clicks must still latch exactly one request.

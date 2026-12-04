@@ -169,6 +169,10 @@ main = do
   _ <- finish latch 40 primary
   queueProductionInspection latch False True code settings False 1 preset (pure barcode) (fail "disabled") >>=
     assert "held label cannot repeat OCR" . not
+  queueProductionInspection latch False True "ng" settings False 1 preset (pure barcode) (fail "disabled") >>=
+    assert "decode dropout while trigger stays high cannot rearm" . not
+  queueProductionInspection latch False True "different-label" settings False 1 preset (pure barcode) (fail "disabled") >>=
+    assert "changed label while trigger stays high cannot queue second verdict" . not
   _ <- queueProductionInspection latch False False "ng" settings False 1 preset (pure barcode) (fail "disabled")
   assert "released trigger rearms same label" =<< queueProductionInspection latch False True code settings False 1 preset (pure barcode) (fail "disabled")
   _ <- finish latch 41 primary

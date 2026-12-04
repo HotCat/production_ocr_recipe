@@ -61,8 +61,9 @@ inspectProductionWith requestId productGuard packagingGuard packagingEnabled rev
        else pure Nothing)
   pure (ProductionInspection requestId barcode packagingEnabled revision preset packaging)
 
--- Simulated triggers and 检测一次 are one-shot pulses. Real PLC input retains
--- the existing held-label latch and may rearm when the trigger/label changes.
+-- Simulated triggers and 检测一次 are one-shot pulses. For a real PLC level,
+-- latch the first usable label for the whole high-trigger cycle. Camera decode
+-- flicker or a different decoded label cannot re-arm it; only a low trigger can.
 queueProductionInspection :: DualBarcodeProductionRuntime -> Bool -> Bool -> String
                          -> Bool -> Bool -> Bool -> Integer -> String
                          -> IO BarcodePairResult -> IO String -> IO Bool
@@ -70,14 +71,17 @@ queueProductionInspection runtime pulse triggered decoded productGuard packaging
   let label = if triggered && decoded /= "ng" && not (null decoded) then Just (productGuard, packagingGuard, decoded) else Nothing
   previous <- readIORef (productionLastLabel runtime)
   busy <- productionInspectionBusy runtime
-  if busy then do
-    when (label == Nothing) $ resetProductionLatch runtime
+  if not triggered then do
+    resetProductionLatch runtime
     pure False
-  else do
-    writeIORef (productionLastLabel runtime) label
-    if not triggered || (not pulse && (label == Nothing || label == previous))
-      then pure False
-      else do
+  else if busy then pure False
+  else case (pulse, previous, label) of
+    (_, _, Nothing) -> pure False
+    (False, Just _, Just _) -> pure False
+    _ -> do
+        -- Record the accepted label before launching work, so later frames in
+        -- this PLC high-level cannot submit another verdict.
+        writeIORef (productionLastLabel runtime) label
         requestId <- atomicModifyIORef' (productionNextId runtime) (\n -> (n+1,n+1))
         job <- async (inspectProductionWith requestId productGuard packagingGuard packagingEnabled revision preset inspect recognize)
         writeIORef (productionPending runtime) (Just job)

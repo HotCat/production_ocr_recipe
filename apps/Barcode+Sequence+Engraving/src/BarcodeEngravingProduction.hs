@@ -107,12 +107,17 @@ queueProductionInspection runtime pulse triggered decoded settings enabled revis
         then Just (productionGuard settings, decoded) else Nothing
   previous <- readIORef (productionLastLabel runtime)
   busy <- productionInspectionBusy runtime
-  if busy then do
-    when (label == Nothing) $ resetProductionLatch runtime
+  if not triggered then do
+    resetProductionLatch runtime
     pure False
-  else do
-    writeIORef (productionLastLabel runtime) label
-    if not triggered || (not pulse && (label == Nothing || label == previous)) then pure False else do
+  else if busy then pure False
+  else case (pulse, previous, label) of
+    (_, _, Nothing) -> pure False
+    (False, Just _, Just _) -> pure False
+    _ -> do
+      -- Record the accepted label before launching work, so later frames in
+      -- this PLC high-level cannot submit another verdict.
+      writeIORef (productionLastLabel runtime) label
       token <- atomicModifyIORef' (productionNextId runtime) $ \n -> (n+1,n+1)
       barcodeJob <- async $ do
         result <- tryInspection inspect

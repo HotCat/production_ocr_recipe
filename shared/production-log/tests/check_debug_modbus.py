@@ -29,9 +29,11 @@ for debug in ['1', '0']:
             with listener.accept()[0] as connection:
                 connection.settimeout(5)
                 for expected, value in [(bytes([3,0,0,0,1]),77),
+                                        (bytes([3,0,0,0,1]),'exception'),
                                         (bytes([6,0,4,0,99]),None),
                                         (bytes([6,0,2,0,88]),'exception'),
-                                        (bytes([3,0,0,0,1]),0)]:
+                                        (bytes([3,0,0,0,1]),0),
+                                        (bytes([3,0,0,0,1]),'exception')]:
                     header = receive(connection, 7)
                     length = struct.unpack('>H',header[4:6])[0]
                     payload = receive(connection, length-1)
@@ -39,7 +41,7 @@ for debug in ['1', '0']:
                     if value == 'exception':
                         # A controller-side NG register rejection must be
                         # visible in the production runtime log.
-                        response = bytes([0x86, 2])
+                        response = bytes([expected[0] | 0x80, 2])
                     else:
                         response = payload if value is None else bytes([3,2])+struct.pack('>H',value)
                     connection.sendall(header[:4]+struct.pack('>H',len(response)+1)+header[6:]+response)

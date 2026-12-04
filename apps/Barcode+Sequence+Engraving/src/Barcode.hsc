@@ -106,8 +106,14 @@ modbusNg = if PD.debugMode then do
 modbusTriggered :: IO Bool
 modbusTriggered = if PD.debugMode then PD.consumeDebugTrigger else (/= 0) <$> [C.block| int {
   uint16_t registers[1] = {0};
-  mb.modbus_read_holding_registers(0, 1, registers);
-  return registers[0] == 77 ? 1 : 0;
+  // A communication error is not evidence that the PLC lowered its trigger.
+  // Preserve the last successful level so a transient read failure cannot
+  // re-arm a completed item and emit a second verdict when register 0 recovers.
+  static bool lastSuccessfulTrigger = false;
+  const int status = mb.modbus_read_holding_registers(0, 1, registers);
+  if (status != 0) return lastSuccessfulTrigger ? 1 : 0;
+  lastSuccessfulTrigger = registers[0] == 77;
+  return lastSuccessfulTrigger ? 1 : 0;
 }|]
 
 modbusTrigger :: Mat ('S ['D, 'D]) ('S 3) ('S Word8) -> IO String
