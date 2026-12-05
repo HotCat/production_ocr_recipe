@@ -35,10 +35,16 @@ main = do
         assert "debug trigger accepted" requested
         pulse <- PD.consumeDebugTrigger
         assert "simulated Modbus trigger reaches production" pulse
-        queued <- queueProductionInspection runtime True pulse "AB-0012" False False enabled 1 preset
+        claimed <- claimProductionTrigger runtime pulse
+        assert "simulated Modbus trigger is claimed independent of barcode content" claimed
+        queued <- queueProductionInspection runtime False False enabled 1 preset
           (pure barcode) (modifyIORef' calls (+1) >> recognize)
         assert "one combined inspection queued" queued
-      finish = PD.finishDebugTrigger >> PD.consumeDebugTrigger >> pure ()
+      finish = do
+        PD.finishDebugTrigger
+        level <- PD.consumeDebugTrigger
+        _ <- claimProductionTrigger runtime level
+        pure ()
 
   packageStarted <- newEmptyMVar
   releasePackage <- newEmptyMVar
@@ -46,9 +52,8 @@ main = do
   within (takeMVar packageStarted)
   early <- pollProductionInspection runtime
   assert "barcode cannot publish OK before packaging completes" (early == Nothing)
-  rejectedBusy <- queueProductionInspection runtime True True "AB-0012" False False True 1 preset
-    (pure barcode) (pure preset)
-  assert "busy cycle cannot be replaced by a second trigger" (not rejectedBusy)
+  repeatedBusyTrigger <- claimProductionTrigger runtime True
+  assert "held trigger cannot be claimed again while inspection is busy" (not repeatedBusyTrigger)
   putMVar releasePackage ()
   mismatch <- waitResult runtime
   assert "barcode pass and packaging mismatch is NG" $ case decide True mismatch of
@@ -146,20 +151,21 @@ main = do
     _ -> False
   finish
 
-  -- Real PLC latching shares the exact same queue as simulated pulses.
+  -- PLC verdict triggering is independent of the per-frame barcode label.
   latch <- newDualBarcodeProductionRuntime
-  accepted <- queueProductionInspection latch False True "AB-0012" False False True 1 preset (pure barcode) (pure preset)
+  claimed <- claimProductionTrigger latch True
+  accepted <- if claimed then queueProductionInspection latch False False True 1 preset (pure barcode) (pure preset) else pure False
   assert "real PLC trigger accepted" accepted
   _ <- waitResult latch
-  repeated <- queueProductionInspection latch False True "AB-0012" False False True 1 preset (pure barcode) (pure preset)
+  repeated <- claimProductionTrigger latch True
   assert "held PLC register cannot repeat OCR" (not repeated)
-  dropout <- queueProductionInspection latch False True "ng" False False True 1 preset (pure barcode) (pure preset)
-  changed <- queueProductionInspection latch False True "AB-0013" False False True 1 preset (pure barcode) (pure preset)
-  assert "decode dropout while trigger stays high cannot rearm" (not dropout)
-  assert "changed label while trigger stays high cannot queue second verdict" (not changed)
-  _ <- queueProductionInspection latch False False "AB-0012" False False True 1 preset (pure barcode) (pure preset)
-  rearmed <- queueProductionInspection latch False True "AB-0012" False False True 1 preset (pure barcode) (pure preset)
-  assert "release rearms identical-label PLC inspection" rearmed
+  stillHigh <- claimProductionTrigger latch True
+  assert "re-arm does not depend on per-frame barcode dropouts or label changes" (not stillHigh)
+  _ <- claimProductionTrigger latch False
+  rearmed <- claimProductionTrigger latch True
+  assert "confirmed low trigger rearms the next inspection" rearmed
+  queuedAgain <- queueProductionInspection latch False False True 1 preset (pure barcode) (pure preset)
+  assert "re-armed trigger can schedule its verdict" queuedAgain
   _ <- waitResult latch
   putStrLn "PASS: simulated Modbus schedules both barcodes and packaging text; combined verdict waits for packaging and rejects mismatch/errors"
   putStrLn "PASS: disabled OCR skipped; current product owns its settings/result; busy, repeated and held triggers are safe"

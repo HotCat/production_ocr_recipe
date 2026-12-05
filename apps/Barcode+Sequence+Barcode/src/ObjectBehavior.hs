@@ -961,46 +961,43 @@ barcodeOCR' runtime productionRuntime sg = proc oi -> do
                       "[检测] 请先设置条码起始号及顺号区域，再点击检测一次\n"
                     when manualBusy $ atomically $ writeTChan collect
                       "[忙] 上一次生产检测尚未完成，请等待结果后重试\n"
-                  decoded <- case r of
-                    Left _ -> tr $=! Nothing >> pure "ng"
+                  case r of
+                    Left _ -> tr $=! Nothing
                     Right labelImage -> do
                       value <- decodeBarcode labelImage
                       tr $=! (if value == "ng" then Nothing else Just value)
-                      pure value
-                  let pulse = manualProduction || PD.debugMode
-                      productionTriggered = manualProduction || triggered
-                  previousLabel <- readIORef (productionLastLabel productionRuntime)
-                  -- Decoder dropouts do not mean the PLC cycle ended. The
-                  -- only successful low-trigger sample rearms a real PLC cycle.
-                  when (not productionTriggered) $ resetProductionLatch productionRuntime
-                  let newLabel = decoded /= "ng" && not (null decoded) && Just (guardEnabled, packagingEnabled, decoded) /= previousLabel
-                  when (not productionBusy && not workerBusy && productionTriggered && (pulse || newLabel)) $ do
-                    -- Freeze both images and settings on the very same accepted
-                    -- trigger. The async task owns the entire production pair.
-                    revision <- PK.packagingSettingsRevision packagingRuntime
-                    barcodeSnapshot <- case r of
-                      Left _ -> pure (Left "条码识别区域无效，请重新选择")
-                      Right image -> Right <$> cloneMatM image
-                    packageSnapshot <- if textEnabled
-                      then packagingTextCrop packagingRuntime src >>= either (pure . Left) (fmap Right . cloneMatM)
-                      else pure (Left "包装盒文字比对关闭")
-                    packagingBarcodeSnapshot <- either (pure . Left) (fmap Right . cloneMatM) packagingImage
-                    ocrClient <- prepareOcr
-                    let inspect = inspectBarcodeRegionsWith inspectBarcode guardEnabled packagingEnabled
-                          barcodeSnapshot packagingBarcodeSnapshot
-                        recognize = case packageSnapshot of
-                          Left failure -> ioError (userError failure)
-                          Right image -> predictChineseOcr image ocrClient
-                    queued <- queueProductionInspection productionRuntime pulse productionTriggered decoded guardEnabled
-                      packagingEnabled textEnabled revision packagingExpected inspect recognize
-                    when queued $ do
-                      productionActive $=! True
-                      let (Just (OcrHub1 state)) = Map.lookup "batchocr-state-variable" ctrlMaps'
-                      state $=! OcrPending
-                      atomically $ writeTChan collect_batch $
-                        "[生产检测] 双条码及顺号 + " ++
-                        (if textEnabled then "包装盒文字比对开启：已调度GPU OCR，等待全部结果\n"
-                                             else "包装盒文字比对关闭：跳过包装盒OCR\n")
+                  let productionTriggered = manualProduction || triggered
+                  triggerClaimed <- claimProductionTrigger productionRuntime productionTriggered
+                  when triggerClaimed $ do
+                    if productionBusy || workerBusy then
+                      atomically $ writeTChan collect_batch "[忙] 收到PLC触发，但上一件产品仍在检测；本次触发已忽略\n"
+                    else do
+                      -- Keep the per-frame barcode decode above for range
+                      -- setup. Only this PLC claim starts the verdict work.
+                      revision <- PK.packagingSettingsRevision packagingRuntime
+                      barcodeSnapshot <- case r of
+                        Left _ -> pure (Left "条码识别区域无效，请重新选择")
+                        Right image -> Right <$> cloneMatM image
+                      packageSnapshot <- if textEnabled
+                        then packagingTextCrop packagingRuntime src >>= either (pure . Left) (fmap Right . cloneMatM)
+                        else pure (Left "包装盒文字比对关闭")
+                      packagingBarcodeSnapshot <- either (pure . Left) (fmap Right . cloneMatM) packagingImage
+                      ocrClient <- prepareOcr
+                      let inspect = inspectBarcodeRegionsWith inspectBarcode guardEnabled packagingEnabled
+                            barcodeSnapshot packagingBarcodeSnapshot
+                          recognize = case packageSnapshot of
+                            Left failure -> ioError (userError failure)
+                            Right image -> predictChineseOcr image ocrClient
+                      queued <- queueProductionInspection productionRuntime guardEnabled
+                        packagingEnabled textEnabled revision packagingExpected inspect recognize
+                      when queued $ do
+                        productionActive $=! True
+                        let (Just (OcrHub1 state)) = Map.lookup "batchocr-state-variable" ctrlMaps'
+                        state $=! OcrPending
+                        atomically $ writeTChan collect_batch $
+                          "[生产检测] PLC触发：双条码及顺号 + " ++
+                          (if textEnabled then "包装盒文字比对GPU OCR，等待全部结果\n"
+                                               else "包装盒文字比对关闭：跳过包装盒OCR\n")
 
                   when (isEvent b21') $ do
                       let subRect = toRect $ HRect (V2 ((round x)+(round b40)) ((round y)+(round b41))) (V2 (round (w/b10)) (round (h/b10)))

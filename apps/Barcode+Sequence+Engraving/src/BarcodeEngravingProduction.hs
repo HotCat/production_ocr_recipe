@@ -69,7 +69,7 @@ data ActiveInspection = ActiveInspection
 data BarcodeEngravingProductionRuntime = BarcodeEngravingProductionRuntime
   { productionPending :: IORef (Maybe ActiveInspection)
   , productionNextId :: IORef Integer
-  , productionLastLabel :: IORef (Maybe (Bool, String))
+  , productionTriggerLatched :: IORef Bool
   -- The first callback renders packaging then engraving controls. The barcode
   -- callback consumes the buttons and current frame's engraving capture action.
   , productionPackagingActions :: IORef (Bool, Bool)
@@ -78,13 +78,21 @@ data BarcodeEngravingProductionRuntime = BarcodeEngravingProductionRuntime
 
 newBarcodeEngravingProductionRuntime :: IO BarcodeEngravingProductionRuntime
 newBarcodeEngravingProductionRuntime = BarcodeEngravingProductionRuntime <$> newIORef Nothing
-  <*> newIORef 0 <*> newIORef Nothing <*> newIORef (False, False) <*> newIORef Nothing
+  <*> newIORef 0 <*> newIORef False <*> newIORef (False, False) <*> newIORef Nothing
 
 productionInspectionBusy :: BarcodeEngravingProductionRuntime -> IO Bool
 productionInspectionBusy runtime = maybe False (const True) <$> readIORef (productionPending runtime)
 
 resetProductionLatch :: BarcodeEngravingProductionRuntime -> IO ()
-resetProductionLatch runtime = writeIORef (productionLastLabel runtime) Nothing
+resetProductionLatch runtime = writeIORef (productionTriggerLatched runtime) False
+
+-- The PLC level, not barcode label changes, defines production-cycle edges.
+-- Claim a high sample once and re-arm only after observing the low level.
+claimProductionTrigger :: BarcodeEngravingProductionRuntime -> Bool -> IO Bool
+claimProductionTrigger runtime triggered
+  | not triggered = resetProductionLatch runtime >> pure False
+  | otherwise = atomicModifyIORef' (productionTriggerLatched runtime) $ \latched ->
+      if latched then (True, False) else (True, True)
 
 storeEngravingCapture :: BarcodeEngravingProductionRuntime -> IO (IO String) -> IO ()
 storeEngravingCapture runtime = writeIORef (productionEngravingCapture runtime) . Just
@@ -99,25 +107,12 @@ tryInspection action = E.catch (Right <$> action) $ \failure ->
     Just _ -> E.throwIO (failure :: E.SomeException)
     Nothing -> pure (Left (E.displayException failure))
 
-queueProductionInspection :: BarcodeEngravingProductionRuntime -> Bool -> Bool -> String
+queueProductionInspection :: BarcodeEngravingProductionRuntime
                           -> ProductionSettings -> Bool -> Integer -> String
                           -> IO BarcodeResult -> IO String -> IO Bool
-queueProductionInspection runtime pulse triggered decoded settings enabled revision preset inspect recognize = do
-  let label = if triggered && decoded /= "ng" && not (null decoded)
-        then Just (productionGuard settings, decoded) else Nothing
-  previous <- readIORef (productionLastLabel runtime)
+queueProductionInspection runtime settings enabled revision preset inspect recognize = do
   busy <- productionInspectionBusy runtime
-  if not triggered then do
-    resetProductionLatch runtime
-    pure False
-  else if busy then pure False
-  else case (pulse, previous, label) of
-    (_, _, Nothing) -> pure False
-    (False, Just _, Just _) -> pure False
-    _ -> do
-      -- Record the accepted label before launching work, so later frames in
-      -- this PLC high-level cannot submit another verdict.
-      writeIORef (productionLastLabel runtime) label
+  if busy then pure False else do
       token <- atomicModifyIORef' (productionNextId runtime) $ \n -> (n+1,n+1)
       barcodeJob <- async $ do
         result <- tryInspection inspect

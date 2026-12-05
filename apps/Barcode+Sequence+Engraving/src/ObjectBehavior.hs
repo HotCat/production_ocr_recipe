@@ -969,25 +969,23 @@ barcodeOCR' runtime sg = proc oi -> do
                   when testPackaging $ do
                     when (isNothing marker) $ atomically $ writeTChan collect "[检测] 请先设置条码起始号及顺号区域，再点击检测一次\n"
                     when manualBusy $ atomically $ writeTChan collect "[忙] 上一次生产检测尚未完成，请等待结果后重试\n"
-                  decoded <- case r of
-                    Left _ -> tr $=! Nothing >> pure "ng"
+                  case r of
+                    Left _ -> tr $=! Nothing
                     Right image -> do
                       value <- decodeBarcode image
                       tr $=! (if value == "ng" then Nothing else Just value)
-                      pure value
-                  let pulse = manualProduction || PD.debugMode
-                      productionTriggered = manualProduction || triggered
-                  previous <- readIORef (productionLastLabel runtime)
-                  -- Decoder dropouts do not mean the PLC cycle ended. The
-                  -- only successful low-trigger sample rearms a real PLC cycle.
-                  when (not productionTriggered) $ resetProductionLatch runtime
-                  let newLabel = decoded /= "ng" && not (null decoded) && Just (guardEnabled, decoded) /= previous
-                  when (not manualBusy && productionTriggered && (pulse || newLabel)) $
-                    case marker of
+                  let productionTriggered = manualProduction || triggered
+                  triggerClaimed <- claimProductionTrigger runtime productionTriggered
+                  when triggerClaimed $ do
+                    if manualBusy then
+                      atomically $ writeTChan collect_batch "[忙] 收到PLC触发，但上一件产品仍在检测；本次触发已忽略\n"
+                    else case marker of
                       Nothing -> do
                         PD.finishDebugTrigger
                         atomically $ writeTChan collect_batch "[检测] 请先设置条码起始号及顺号区域，再触发检测\n"
                       Just selected -> do
+                        -- Keep the per-frame barcode decode above for range
+                        -- setup. Only this PLC claim starts the verdict work.
                         reversed <- get enable
                         bank <- get bankSetting
                         revision <- PK.packagingSettingsRevision packagingRuntime
@@ -1000,15 +998,15 @@ barcodeOCR' runtime sg = proc oi -> do
                               Left failure -> pure (BarcodeResult guardEnabled BarcodeReadError "" "" failure)
                               Right image -> inspectBarcode guardEnabled image
                             recognize = either (ioError . userError) id captured
-                        queued <- queueProductionInspection runtime pulse productionTriggered decoded
+                        queued <- queueProductionInspection runtime
                           (inspectionSettings reversed guardEnabled bank selected) packagingEnabled revision packagingExpected inspect recognize
                         when queued $ do
                           productionActive $=! True
                           let (Just (OcrHub1 state)) = Map.lookup "batchocr-state-variable" ctrlMaps'
                           state $=! OcrPending
                           atomically $ writeTChan collect_batch $
-                            "[生产检测] 条码、顺号及刻字 + " ++
-                            (if packagingEnabled then "包装盒文字比对开启：已调度GPU OCR，等待全部结果\n"
+                            "[生产检测] PLC触发：条码、顺号及刻字 + " ++
+                            (if packagingEnabled then "包装盒文字比对GPU OCR，等待全部结果\n"
                                                  else "包装盒文字比对关闭：跳过包装盒OCR\n")
 
                   when (isEvent b21') $ do

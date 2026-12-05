@@ -32,14 +32,20 @@ main = do
       preset = "客服电话：96008"
       primary = pure (pure ("prefix " ++ code))
       decide enabled = productionFailure (Just settings) enabled 1
-      doneDebug = PD.finishDebugTrigger >> PD.consumeDebugTrigger >> pure ()
   runtime <- newBarcodeEngravingProductionRuntime
+  let doneDebug = do
+        PD.finishDebugTrigger
+        level <- PD.consumeDebugTrigger
+        _ <- claimProductionTrigger runtime level
+        pure ()
   releasePackage <- newEmptyMVar
   packageEntered <- newEmptyMVar
   assert "simulated trigger accepted" =<< PD.requestDebugTrigger
   pulse <- PD.consumeDebugTrigger
   assert "simulated trigger reaches production" pulse
-  queued <- queueProductionInspection runtime True pulse code settings True 1 preset (pure barcode)
+  claimed <- claimProductionTrigger runtime pulse
+  assert "simulated Modbus trigger is claimed independent of barcode content" claimed
+  queued <- queueProductionInspection runtime settings True 1 preset (pure barcode)
     (putMVar packageEntered () >> takeMVar releasePackage >> pure "wrong text")
   assert "combined inspection queues" queued
   within (takeMVar packageEntered)
@@ -50,7 +56,7 @@ main = do
   maybe (fail "engraving did not start after barcode gate") (within . wait) (activeEngravingJob current)
   early <- stepProductionInspection runtime 0.1 primary
   assert "barcode and engraving pass cannot bypass delayed packaging" (early == Nothing)
-  queueProductionInspection runtime True True code settings True 1 preset (pure barcode) (pure preset) >>=
+  queueProductionInspection runtime settings True 1 preset (pure barcode) (pure preset) >>=
     assert "new trigger cannot replace active cycle" . not
   putMVar releasePackage ()
   mismatch <- finish runtime 0.2 primary
@@ -69,7 +75,9 @@ main = do
         assert "next debug pulse accepted" =<< PD.requestDebugTrigger
         triggered <- PD.consumeDebugTrigger
         assert "next debug pulse consumed" triggered
-        assert "next cycle queues" =<< queueProductionInspection runtime True triggered code cfg enabled 1 preset inspectCode recognizePackage
+        claimed <- claimProductionTrigger runtime triggered
+        assert "next simulated Modbus trigger is claimed" claimed
+        assert "next cycle queues" =<< queueProductionInspection runtime cfg enabled 1 preset inspectCode recognizePackage
         result <- finish runtime 10 recognizeEngraving
         doneDebug
         pure result
@@ -132,7 +140,7 @@ main = do
       _ -> False
 
   -- Before the retry deadline, retry a fresh frame. At expiration, reject.
-  _ <- queueProductionInspection runtime True True code settings False 1 preset (pure barcode) (fail "disabled")
+  _ <- queueProductionInspection runtime settings False 1 preset (pure barcode) (fail "disabled")
   _ <- waitBarcode runtime
   _ <- stepProductionInspection runtime 20 (pure (pure "wrong text"))
   attempt <- readIORef (productionPending runtime) >>= maybe (fail "missing retry") pure
@@ -140,7 +148,7 @@ main = do
   _ <- stepProductionInspection runtime 20.2 primary
   retry <- finish runtime 20.3 primary
   assert "fresh-frame retry may pass before deadline" (decide False retry == Nothing)
-  _ <- queueProductionInspection runtime True True code settings True 1 preset (pure barcode) (pure preset)
+  _ <- queueProductionInspection runtime settings True 1 preset (pure barcode) (pure preset)
   _ <- waitBarcode runtime
   _ <- stepProductionInspection runtime 30 (pure (pure "wrong text"))
   attempt2 <- readIORef (productionPending runtime) >>= maybe (fail "missing timeout") pure
@@ -163,18 +171,15 @@ main = do
   outcome <- tryInspection missingCapture
   assert "missing callback does not reuse stale ROI" $ case outcome of Left _ -> True; _ -> False
 
-  -- Real held label latching and manual repeat share one scheduler.
+  -- Modbus level latching is independent of per-frame label decode results.
   latch <- newBarcodeEngravingProductionRuntime
-  assert "real label accepted" =<< queueProductionInspection latch False True code settings False 1 preset (pure barcode) (fail "disabled")
+  assert "first PLC high sample is claimed" =<< claimProductionTrigger latch True
+  assert "PLC trigger queues without a fresh barcode label" =<< queueProductionInspection latch settings False 1 preset (pure barcode) (fail "disabled")
   _ <- finish latch 40 primary
-  queueProductionInspection latch False True code settings False 1 preset (pure barcode) (fail "disabled") >>=
-    assert "held label cannot repeat OCR" . not
-  queueProductionInspection latch False True "ng" settings False 1 preset (pure barcode) (fail "disabled") >>=
-    assert "decode dropout while trigger stays high cannot rearm" . not
-  queueProductionInspection latch False True "different-label" settings False 1 preset (pure barcode) (fail "disabled") >>=
-    assert "changed label while trigger stays high cannot queue second verdict" . not
-  _ <- queueProductionInspection latch False False "ng" settings False 1 preset (pure barcode) (fail "disabled")
-  assert "released trigger rearms same label" =<< queueProductionInspection latch False True code settings False 1 preset (pure barcode) (fail "disabled")
+  claimProductionTrigger latch True >>= assert "held PLC level cannot retrigger after barcode dropout or label changes" . not
+  _ <- claimProductionTrigger latch False
+  assert "confirmed PLC low rearms next inspection" =<< claimProductionTrigger latch True
+  assert "rearmed PLC trigger queues regardless of per-frame label" =<< queueProductionInspection latch settings False 1 preset (pure barcode) (fail "disabled")
   _ <- finish latch 41 primary
   manual <- PK.newPackagingTextRuntime
   _ <- PK.queuePackagingText manual False preset (pure preset)
@@ -183,4 +188,4 @@ main = do
   assert "prior successful evaluation cannot authorize current product" (maybe False (const True) (decide True fresh))
   putStrLn "PASS: barcode/sequence before engraving, bank tail lengths, timed retries and current-frame ownership"
   putStrLn "PASS: combined verdict waits for enabled GPU check; mismatch/errors, settings changes and stale results reject"
-  putStrLn "PASS: simulated/held/rearmed triggers, disabled skip, busy rejection, unique IDs and frozen log data"
+  putStrLn "PASS: Modbus/held/rearmed triggers independent of per-frame labels, disabled skip, busy rejection and frozen log data"

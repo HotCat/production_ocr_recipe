@@ -22,7 +22,7 @@ data ProductionInspection = ProductionInspection
 
 data DualBarcodeProductionRuntime = DualBarcodeProductionRuntime
   { productionPending :: IORef (Maybe (Async ProductionInspection))
-  , productionLastLabel :: IORef (Maybe (Bool, Bool, String))
+  , productionTriggerLatched :: IORef Bool
   , productionNextId :: IORef Integer
   -- Render the packaging inspector before the packaging barcode header, then
   -- consume its buttons in the product callback after both barcode ROIs exist.
@@ -31,13 +31,21 @@ data DualBarcodeProductionRuntime = DualBarcodeProductionRuntime
 
 newDualBarcodeProductionRuntime :: IO DualBarcodeProductionRuntime
 newDualBarcodeProductionRuntime = DualBarcodeProductionRuntime <$> newIORef Nothing
-  <*> newIORef Nothing <*> newIORef 0 <*> newIORef (False, False)
+  <*> newIORef False <*> newIORef 0 <*> newIORef (False, False)
 
 productionInspectionBusy :: DualBarcodeProductionRuntime -> IO Bool
 productionInspectionBusy runtime = maybe False (const True) <$> readIORef (productionPending runtime)
 
 resetProductionLatch :: DualBarcodeProductionRuntime -> IO ()
-resetProductionLatch runtime = writeIORef (productionLastLabel runtime) Nothing
+resetProductionLatch runtime = writeIORef (productionTriggerLatched runtime) False
+
+-- Claim a Modbus high level exactly once, independently of any per-frame
+-- barcode result. A confirmed low level is the only production re-arm signal.
+claimProductionTrigger :: DualBarcodeProductionRuntime -> Bool -> IO Bool
+claimProductionTrigger runtime triggered
+  | not triggered = resetProductionLatch runtime >> pure False
+  | otherwise = atomicModifyIORef' (productionTriggerLatched runtime) $ \latched ->
+      if latched then (True, False) else (True, True)
 
 tryInspection :: IO a -> IO (Either String a)
 tryInspection action = E.catch (Right <$> action) $ \failure ->
@@ -61,31 +69,18 @@ inspectProductionWith requestId productGuard packagingGuard packagingEnabled rev
        else pure Nothing)
   pure (ProductionInspection requestId barcode packagingEnabled revision preset packaging)
 
--- Simulated triggers and 检测一次 are one-shot pulses. For a real PLC level,
--- latch the first usable label for the whole high-trigger cycle. Camera decode
--- flicker or a different decoded label cannot re-arm it; only a low trigger can.
-queueProductionInspection :: DualBarcodeProductionRuntime -> Bool -> Bool -> String
+-- The caller claims the PLC level before capturing images. This worker only
+-- launches that claimed inspection; it does not infer a trigger from labels.
+queueProductionInspection :: DualBarcodeProductionRuntime
                          -> Bool -> Bool -> Bool -> Integer -> String
                          -> IO BarcodePairResult -> IO String -> IO Bool
-queueProductionInspection runtime pulse triggered decoded productGuard packagingGuard packagingEnabled revision preset inspect recognize = do
-  let label = if triggered && decoded /= "ng" && not (null decoded) then Just (productGuard, packagingGuard, decoded) else Nothing
-  previous <- readIORef (productionLastLabel runtime)
+queueProductionInspection runtime productGuard packagingGuard packagingEnabled revision preset inspect recognize = do
   busy <- productionInspectionBusy runtime
-  if not triggered then do
-    resetProductionLatch runtime
-    pure False
-  else if busy then pure False
-  else case (pulse, previous, label) of
-    (_, _, Nothing) -> pure False
-    (False, Just _, Just _) -> pure False
-    _ -> do
-        -- Record the accepted label before launching work, so later frames in
-        -- this PLC high-level cannot submit another verdict.
-        writeIORef (productionLastLabel runtime) label
-        requestId <- atomicModifyIORef' (productionNextId runtime) (\n -> (n+1,n+1))
-        job <- async (inspectProductionWith requestId productGuard packagingGuard packagingEnabled revision preset inspect recognize)
-        writeIORef (productionPending runtime) (Just job)
-        pure True
+  if busy then pure False else do
+    requestId <- atomicModifyIORef' (productionNextId runtime) (\n -> (n+1,n+1))
+    job <- async (inspectProductionWith requestId productGuard packagingGuard packagingEnabled revision preset inspect recognize)
+    writeIORef (productionPending runtime) (Just job)
+    pure True
 
 pollProductionInspection :: DualBarcodeProductionRuntime -> IO (Maybe ProductionInspection)
 pollProductionInspection runtime = do
