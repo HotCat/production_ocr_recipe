@@ -285,8 +285,10 @@ overLord runtime = proc oi -> do
       bracket_ (begin3 "刻字比对结果") end $ do
         text "预设文字："
         readIORef (comparisonPreset runtime) >>= text
-        pending <- readIORef (comparisonPending runtime)
-        when (isJust pending) $ text "正在识别，请等待检测完成"
+        pending <- comparisonBusy runtime
+        when pending $ text "正在识别，请等待检测完成"
+        held <- readIORef (comparisonTriggerHeld runtime)
+        when (held && not pending) $ text "PLC触发保持高电平：等待PLC复位后接收下一件"
         result <- readIORef (comparisonLastResult runtime)
         case result of
           Nothing -> text "等待检测"
@@ -670,9 +672,13 @@ serialNumOCR' runtime sg = proc oi -> do
                     Nothing -> return ()
                     Just (InspectionDiscarded production inspection) -> do
                       when production $ do
-                        PL.recordProduction $ (PL.productionEvent "Engraving+Compare" False)
-                          { PL.eventPreset = expectedText inspection, PL.eventDetected = recognizedText inspection
-                          , PL.eventReason = "预设文字或参数列表已改变，旧检测结果已丢弃" }
+                        failed <- persistComparisonWith (\value -> PL.recordProduction $
+                          (PL.productionEvent "Engraving+Compare" False)
+                            { PL.eventPreset = expectedText value, PL.eventDetected = recognizedText value
+                            , PL.eventReason = comparisonDetail value })
+                          inspection { comparisonPassed = False
+                            , comparisonDetail = "预设文字或参数列表已改变，旧检测结果已丢弃" }
+                        writeIORef (comparisonLastResult runtime) (Just failed)
                         ocrState $=! OcrFail
                         modifyIORef' ng (+1)
                         modbusNg
@@ -680,10 +686,13 @@ serialNumOCR' runtime sg = proc oi -> do
                     Just (InspectionCompleted production inspection) -> do
                       atomically $ writeTChan (if production then collect_batch else collect) (formatComparison inspection)
                       when production $ do
-                        PL.recordProduction $ (PL.productionEvent "Engraving+Compare" (comparisonPassed inspection))
-                          { PL.eventPreset = expectedText inspection, PL.eventDetected = recognizedText inspection
-                          , PL.eventReason = comparisonDetail inspection }
-                        if comparisonPassed inspection then do
+                        verdict <- persistComparisonWith (\value -> PL.recordProduction $
+                          (PL.productionEvent "Engraving+Compare" (comparisonPassed value))
+                            { PL.eventPreset = expectedText value, PL.eventDetected = recognizedText value
+                            , PL.eventReason = comparisonDetail value }) inspection
+                        writeIORef (comparisonLastResult runtime) (Just verdict)
+                        when (verdict /= inspection) $ atomically $ writeTChan collect_batch (formatComparison verdict)
+                        if comparisonPassed verdict then do
                           ocrState $=! OcrPass
                           modifyIORef' ok (+1)
                           modbusOk
@@ -695,9 +704,9 @@ serialNumOCR' runtime sg = proc oi -> do
                   let subRect = toRect $ HRect (V2 ((round x)+(round b40)+fromIntegral b12) ((round y)+(round b41)+fromIntegral b13)) (V2 (round (w/b10)) (round (h/b10)))
                       r = runExcept $ cvtColor rgb bgr (matFlip src FlipVertically) >>= (flip matSubRect) subRect >>= cvtColor bgr rgb >>= resize (ResizeRel $ pure (realToFrac b11)) InterLinear
                       submitInspection production = do
-                        image <- case r of
-                          Left _ -> pure (Left "刻字识别区域无效，请重新选择")
-                          Right value -> Right <$> cloneMatM value
+                        image <- tryComparisonInput $ case r of
+                          Left _ -> ioError (userError "刻字识别区域无效，请重新选择")
+                          Right value -> cloneMatM value
                         let recognize = case image of
                               Left reason -> ioError (userError reason)
                               Right snapshot -> predictOcr snapshot ocr

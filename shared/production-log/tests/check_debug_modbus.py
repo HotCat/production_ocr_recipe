@@ -51,7 +51,7 @@ for debug in ['1', '0']:
             assert result.returncode == 0, (result.stdout,result.stderr)
             if future:
                 future.result(timeout=10)
-                if prefix == 'BARCODE_SEQUENCE':
+                if prefix in {'BARCODE_SEQUENCE', 'ENGRAVING_COMPARE'}:
                     assert '[Modbus] OK output acknowledged: holding register 4 = 99' in result.stderr, (result.stdout, result.stderr)
                     assert '[Modbus] ERROR writing NG output: holding register 2 = 88' in result.stderr, (result.stdout, result.stderr)
                     assert 'result=2' in result.stderr, (result.stdout, result.stderr)

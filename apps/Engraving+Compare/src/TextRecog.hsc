@@ -76,7 +76,15 @@ static char* requestPaddleOcr(const cv::Mat& image, const char* endpoint) {
     socket.set(zmq::sockopt::immediate, 1);
     socket.set(zmq::sockopt::sndtimeo, 5000);
     // The reply deadline includes time waiting behind other clients' inference.
-    int replyTimeoutMs = 120000;
+    // Keep this client's native wait aligned with its production watchdog.
+    // Explicit PADDLEOCR_TIMEOUT_MS still overrides the socket deadline.
+    int replyTimeoutMs = 10000;
+    if (const char* setting = std::getenv("ENGRAVING_COMPARE_INSPECTION_TIMEOUT_MS")) {
+      char* end = nullptr;
+      long parsed = std::strtol(setting, &end, 10);
+      if (*setting && *end == '\0' && parsed > 0 && parsed <= 3600000)
+        replyTimeoutMs = static_cast<int>(parsed);
+    }
     if (const char* setting = std::getenv("PADDLEOCR_TIMEOUT_MS")) {
       char* end = nullptr;
       long parsed = std::strtol(setting, &end, 10);

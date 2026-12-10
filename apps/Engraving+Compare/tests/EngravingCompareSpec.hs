@@ -3,6 +3,7 @@ module Main where
 import EngravingCompare
 import RuntimePaths
 import Control.Concurrent
+import qualified Control.Concurrent.Async
 import Control.Exception (throwIO, bracket, bracket_)
 import Control.Monad
 import Data.IORef
@@ -110,6 +111,100 @@ main = do
   recovery <- waitResult runtime
   assert "next inspection recovers" (case recovery of InspectionCompleted True result -> comparisonPassed result; _ -> False)
   putStrLn "PASS: async lifecycle, bounded concurrency, trigger latch, single completion and settings invalidation"
+
+  -- A blocked calibration request used to swallow the next PLC edge as busy.
+  -- Production owns a separate frozen request and remains able to finish.
+  overlap <- newComparisonRuntime
+  syncComparisonSettings overlap 0
+  evaluationStarted <- newEmptyMVar
+  evaluationRelease <- newEmptyMVar
+  _ <- queueComparison overlap False (putMVar evaluationStarted () >> takeMVar evaluationRelease >> pure "wrong preview")
+  within (takeMVar evaluationStarted)
+  assert "PLC accepted during calibration" =<< queueComparison overlap True (pure "客服电话：96008")
+  evaluationRejected <- queueComparison overlap False (fail "must not run")
+  assert "cannot replace pending evaluation" (not evaluationRejected)
+  verdict <- waitResult overlap
+  assert "production completes while evaluation is blocked" $ case verdict of
+    InspectionCompleted True result -> comparisonPassed result
+    _ -> False
+  putMVar evaluationRelease ()
+  _ <- waitResult overlap
+  lastResult <- readIORef (comparisonLastResult overlap)
+  assert "old evaluation cannot overwrite newer production display" (maybe False comparisonPassed lastResult)
+  assert "no duplicate result" . (==Nothing) =<< pollComparison overlap
+
+  watchdog <- newComparisonRuntime
+  syncComparisonSettings watchdog 0
+  blocked <- newEmptyMVar
+  unblock <- newEmptyMVar
+  workerExited <- newEmptyMVar
+  _ <- queueComparisonWithTimeout 30 watchdog True
+    (putMVar blocked () >> takeMVar unblock >> putMVar workerExited () >> pure "客服电话：96008")
+  within (takeMVar blocked)
+  timedOut <- waitResult watchdog
+  assert "deadline becomes production NG with frozen preset" $ case timedOut of
+    InspectionCompleted True result -> not (comparisonPassed result) &&
+      expectedText result == "客服电话：96008" && "检测超时" `isInfixOf` comparisonDetail result
+    _ -> False
+  assert "timeout is consumed once" . (==Nothing) =<< pollComparison watchdog
+  -- Returning a verdict must not wait for cancellation of a native call.
+  attempted <- newIORef False
+  replicateM_ 5 $ do
+    _ <- queueComparison watchdog True (writeIORef attempted True >> pure "客服电话：96008")
+    rejected <- waitResult watchdog
+    assert "next PLC cycle gets NG while old native request drains" $ case rejected of
+      InspectionCompleted True result -> not (comparisonPassed result) && "尚未退出" `isInfixOf` comparisonDetail result
+      _ -> False
+  assert "no runaway replacement OCR calls" . not =<< readIORef attempted
+  outstanding <- readIORef (comparisonDraining watchdog)
+  assert "only one outstanding timed-out request" (length outstanding == 1)
+  putMVar unblock ()
+  within (takeMVar workerExited)
+  -- Wait for the Async completion, not just the worker's last IO action.
+  within $ let drain = do
+                 ready <- mapM Control.Concurrent.Async.poll outstanding
+                 unless (all (maybe False (const True)) ready) (threadDelay 1000 >> drain)
+           in drain
+  assert "late success cannot overwrite timeout" . (==Nothing) =<< pollComparison watchdog
+  _ <- queueComparison watchdog True (pure "客服电话：96008")
+  afterTimeout <- waitResult watchdog
+  assert "next cycle recovers without restart" $ case afterTimeout of
+    InspectionCompleted True result -> comparisonPassed result
+    _ -> False
+
+  let passed = compareEngraving "客服电话：96008" (Right "客服电话：96008")
+  storageFailure <- persistComparisonWith (\_ -> ioError (userError "database locked")) passed
+  assert "storage error converts OK to NG and keeps original texts" $
+    not (comparisonPassed storageFailure) && expectedText storageFailure == expectedText passed &&
+    recognizedText storageFailure == recognizedText passed && "database locked" `isInfixOf` comparisonDetail storageFailure
+  stored <- persistComparisonWith (\_ -> pure ()) passed
+  assert "successful persistence preserves verdict" (stored == passed)
+  capture <- tryComparisonInput (ioError (userError "snapshot failed") :: IO String)
+  _ <- queueComparison watchdog True (either (ioError . userError) pure capture)
+  failedCapture <- waitResult watchdog
+  assert "snapshot exception after trigger still completes as NG" $ case failedCapture of
+    InspectionCompleted True result -> not (comparisonPassed result) && "snapshot failed" `isInfixOf` comparisonDetail result
+    _ -> False
+  -- Reproduce the reported live-preview/old-result state: if no LOW is
+  -- sampled between two PLC highs, there is no new OCR request. Warn without
+  -- changing the latch or fabricating a second verdict for the same product.
+  latch <- newComparisonRuntime
+  _ <- triggerRising latch True
+  Just highSince <- readIORef (comparisonTriggerHighSince latch)
+  _ <- queueComparison latch True (pure "客服电话：96008")
+  _ <- waitResult latch
+  beforeWarning <- warnWaitingForTriggerResetAt latch (highSince + 1000000000)
+  assert "ordinary brief high level does not warn" (not beforeWarning)
+  warned <- warnWaitingForTriggerResetAt latch (highSince + 3000000000)
+  assert "idle latched high diagnoses missing PLC reset" warned
+  assert "warning is rate limited per held cycle" . not =<< warnWaitingForTriggerResetAt latch (highSince + 4000000000)
+  assert "diagnostic cannot rearm a held trigger" . not =<< triggerRising latch True
+  assert "missing low cannot queue a phantom result" . (==Nothing) =<< pollComparison latch
+  _ <- triggerRising latch False
+  assert "real low clears warning" . not =<< readIORef (comparisonTriggerWaitWarned latch)
+  assert "next high rearms normally" =<< triggerRising latch True
+  putStrLn "PASS: missing PLC reset reproduces idle/old-result state; warning never bypasses held-trigger protection"
+  putStrLn "PASS: PLC during calibration, bounded watchdog, one NG per timeout, late-result isolation, recovery and storage fail-closed"
 
 -- Exercise the actual Save Parameters disk path and the next startup's Scheme
 -- loader with a fresh reference, including saving a non-default profile.

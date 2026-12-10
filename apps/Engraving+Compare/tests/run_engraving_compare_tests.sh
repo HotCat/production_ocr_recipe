@@ -15,6 +15,14 @@ stack ghc -- -threaded -package async -package text -package containers -package
   -optl-Wl,-rpath,/opt/MVS/lib/64 -outputdir "$test_dir" \
   tests/EngravingCompareSpec.hs -o "$test_dir/compare-tests"
 "$test_dir/compare-tests"
+generated_dir=$(stack path --dist-dir)/build/Camera/Camera-tmp
+mkdir -p "$test_dir/native"
+stack ghc -- -threaded -package husk-scheme -package opencv -package mtl \
+  -package inline-c -package inline-c-cpp -package raw-strings-qq \
+  -package text -package bytestring -package stm -package async \
+  -i../../shared/production-log -isrc -i"$generated_dir" -Isrc -optcxx-std=c++11 -lzmq \
+  -outputdir "$test_dir/native" tests/ComparisonWorkerProbe.hs -o "$test_dir/native-probe"
+"$test_python" tests/test_comparison_watchdog.py "$test_dir/native-probe"
 if [ "${1:-}" = --real ]; then
   "$test_python" -u tests/test_engraving_compare.py --binary bin/Camera \
     --real-endpoint "${PADDLEOCR_ENDPOINT:-tcp://127.0.0.1:5555}"
