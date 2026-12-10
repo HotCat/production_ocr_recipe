@@ -39,6 +39,23 @@ temperature under the real workload. A motherboard CPU-fan header may follow
 CPU temperature rather than GPU temperature; check the board's fan-control
 options before relying on it for T4 cooling.
 
+The fan row enumerates RPM sensors Linux exposes under `/sys/class/hwmon` and
+shows each discovered fan and whether a matching standard PWM channel is
+currently writable. Firmware-hidden fans cannot be listed; some Super-I/O
+controllers need a matching Linux kernel driver before their fans appear. The
+controls deliberately do not request root access or change permissions. The
+fan temperature controls activate only when `pwmN` and `pwmN_enable` are both
+present and writable by the launcher user. They use the kernel hwmon convention
+(`1` manual, `2` automatic), and do not assume the fan is physically directed
+at the T4. Select a fan only after confirming its wiring/airflow. The GPU curve
+uses a conservative 60% minimum at 45°C and ramps to full duty at 75°C; full
+duty can be requested explicitly. Leaving automatic/manual control or closing
+the launcher requests return to the kernel's automatic mode. Do not run another
+fan-control daemon on the same channel. If the launcher or OS is killed while
+manual PWM is active, the last duty may remain until firmware/driver reset;
+verify the BIOS restores control after reboot. For production, validate the
+mapped fan and temperature response under load before enabling this feature.
+
 The default five entries use `scripts/run-app.sh`, which sets the working
 directory, seeds missing Scheme profiles and loads native libraries. After
 configuring non-system SDK paths with `scripts/configure-local.py`, its ignored
@@ -453,6 +470,17 @@ to stderr, which the launcher captures alongside normal console output, while
 headless OCR command stdout continues to contain only the recognized text.
 `dispatch` is the requested policy; the service journal shows the actual device.
 The Chinese app omits `use_angle_cls` because that option applies to English.
+
+`Engraving+Compare` also shows the measured Modbus trigger as a square wave in
+the ImGui result window. The chart preserves actual high-pulse and low-interval
+timing from successful reads; green/red markers show the OCR verdict associated
+with each trigger cycle. Only the newest configured number of cycles is kept
+in memory. Set `production_plot_capacity` in that app's
+program object in `~/.config/production-ocr-launcher/config.json`; valid values
+are 5–100 and the default is 10. This is JSON-only and is passed as
+`ENGRAVING_COMPARE_PLOT_CAPACITY`; no launcher inspector control is added.
+Edge timing reflects the client's successful read times and is bounded by the
+camera/Modbus polling cadence.
 
 The five Haskell clients use two GHC RTS capabilities by default. The launcher
 starts them through `scripts/run-app.sh`, which explicitly sets `GHCRTS=-N2` and

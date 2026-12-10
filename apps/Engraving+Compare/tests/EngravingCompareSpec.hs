@@ -32,6 +32,7 @@ passes preset raw = comparisonPassed (compareEngraving preset (Right raw))
 
 main = do
   testPersistence
+  testProductionPlotRing
   forM_ ["客服电话：96008", "客 服 电话 : 96008\n", "客服电话:96008"] $ \raw ->
     assert "Chinese text retained; layout and colon width ignored" (passes "客服电话：96008" raw)
   assert "mixed Chinese, Latin and punctuation preserved" (passes "客服电话：96008 / ABC-01" "客服电话:96008/ABC-01")
@@ -251,3 +252,30 @@ testPersistence = bracket temporaryDirectory removeDirectoryRecursive $ \directo
     withSetting name value action = do
       previous <- lookupEnv name
       bracket_ (setEnv name value) (maybe (unsetEnv name) (setEnv name) previous) action
+
+testProductionPlotRing = do
+  previous <- lookupEnv "ENGRAVING_COMPARE_PLOT_CAPACITY"
+  bracket_ (setEnv "ENGRAVING_COMPARE_PLOT_CAPACITY" "5")
+    (maybe (unsetEnv "ENGRAVING_COMPARE_PLOT_CAPACITY") (setEnv "ENGRAVING_COMPARE_PLOT_CAPACITY") previous) $ do
+      runtime <- newComparisonRuntime
+      assert "configured production waveform capacity applied" (comparisonPlotCapacity runtime == 5)
+      forM_ [True,False,True,False,False,True,True] $ \passed -> do
+        _ <- triggerRising runtime True
+        recordProductionPlotResult runtime passed
+        threadDelay 1000
+        _ <- triggerRising runtime False
+        pure ()
+      cycles <- readIORef (comparisonPlotResults runtime)
+      assert "ring buffer retains only newest configured PLC cycles" $
+        length cycles == 5 && map triggerVerdict cycles == map Just [True,False,False,True,True]
+      assert "each cycle stores measured high and low transitions" $
+        all ((== [True,False]) . map snd . triggerEdges) cycles
+      let firstRise = fst . head . triggerEdges $ head cycles
+          firstFall = fst . last . triggerEdges $ head cycles
+          secondRise = fst . head . triggerEdges $ cycles !! 1
+      assert "trigger chart preserves real high width and low interval timing" $
+        firstRise < firstFall && firstFall < secondRise
+      recordProductionPlotResult runtime False
+      cyclesAfterDuplicate <- readIORef (comparisonPlotResults runtime)
+      assert "a second verdict cannot overwrite the same trigger cycle" $
+        map triggerVerdict cyclesAfterDuplicate == map triggerVerdict cycles

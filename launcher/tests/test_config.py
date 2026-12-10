@@ -121,6 +121,21 @@ class ConfigurationTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'ocr_dispatch'):
                 validate_config(self.config)
 
+    def test_engraving_compare_plot_capacity_is_json_only_and_bounded(self):
+        program = next(p for p in self.config['programs'] if p['id'] == 'Engraving+Compare')
+        self.assertEqual(program['production_plot_capacity'], 10)
+        self.assertEqual(launch_spec(self.config, program)['environment']['ENGRAVING_COMPARE_PLOT_CAPACITY'], '10')
+        for capacity in (5, 25, 100):
+            program['production_plot_capacity'] = capacity
+            validate_config(self.config)
+            self.assertEqual(launch_spec(self.config, program)['environment']['ENGRAVING_COMPARE_PLOT_CAPACITY'], str(capacity))
+        for capacity in (4, 101, True, 10.0, '10', None):
+            program['production_plot_capacity'] = capacity
+            with self.assertRaisesRegex(ValueError, 'production_plot_capacity'):
+                validate_config(self.config)
+            with self.assertRaisesRegex(ValueError, 'production_plot_capacity'):
+                launch_spec(self.config, program)
+
     def test_external_program_list_edits_are_not_overwritten(self):
         config = copy.deepcopy(self.config)
         config['programs'].pop()

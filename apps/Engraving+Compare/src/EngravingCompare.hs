@@ -98,7 +98,16 @@ data ComparisonRuntime = ComparisonRuntime
   , comparisonTriggerWaitWarned :: IORef Bool
   , comparisonLastResult :: IORef (Maybe ComparisonResult)
   , comparisonLastResultId :: IORef Integer
+  , comparisonIndicatorUntil :: IORef Word64
+  , comparisonPlotCapacity :: Int
+  , comparisonPlotResults :: IORef [TriggerCycle]
   }
+
+data TriggerCycle = TriggerCycle
+  { triggerEdges :: [(Word64, Bool)]
+  , triggerVerdict :: Maybe Bool
+  }
+  deriving (Eq, Show, Read)
 
 data PendingComparison = PendingComparison
   { pendingRevision :: Integer, pendingProduction :: Bool
@@ -111,10 +120,50 @@ data CompletedInspection = InspectionCompleted Bool ComparisonResult | Inspectio
   deriving (Eq, Show)
 
 newComparisonRuntime :: IO ComparisonRuntime
-newComparisonRuntime = ComparisonRuntime <$> newIORef "客服电话：96008" <*> newIORef Nothing
-  <*> newIORef 0 <*> newIORef Nothing <*> newIORef Nothing <*> newIORef []
-  <*> newIORef 0 <*> newIORef False <*> newIORef Nothing <*> newIORef False
-  <*> newIORef Nothing <*> newIORef 0
+newComparisonRuntime = do
+  preset <- newIORef "客服电话：96008"
+  settings <- newIORef Nothing
+  revision <- newIORef 0
+  pending <- newIORef Nothing
+  evaluation <- newIORef Nothing
+  draining <- newIORef []
+  nextId <- newIORef 0
+  triggerHeld <- newIORef False
+  triggerHighSince <- newIORef Nothing
+  triggerWaitWarned <- newIORef False
+  lastResult <- newIORef Nothing
+  lastResultId <- newIORef 0
+  indicatorUntil <- newIORef 0
+  configured <- lookupEnv "ENGRAVING_COMPARE_PLOT_CAPACITY"
+  let capacity = case configured >>= readMaybe of
+        Just value | value >= 5 && value <= 100 -> value
+        _ -> 10
+  plotResults <- newIORef []
+  hPutStrLn stderr ("[EngravingCompare] production waveform ring buffer capacity=" ++ show capacity)
+  pure $ ComparisonRuntime preset settings revision pending evaluation draining nextId triggerHeld
+    triggerHighSince triggerWaitWarned lastResult lastResultId indicatorUntil capacity plotResults
+
+-- Store one PLC high/low waveform per production cycle. Configured capacity is
+-- the number of recent trigger cycles, not the number of rendered samples.
+recordTriggerTransition :: ComparisonRuntime -> Word64 -> Bool -> IO ()
+recordTriggerTransition runtime now current =
+  atomicModifyIORef' (comparisonPlotResults runtime) $ \cycles ->
+    if current then
+      let updated = cycles ++ [TriggerCycle [(now, True)] Nothing]
+      in (drop (max 0 (length updated - comparisonPlotCapacity runtime)) updated, ())
+    else case reverse cycles of
+      [] -> (cycles, ())
+      lastCycle:older ->
+        let closed = lastCycle { triggerEdges = triggerEdges lastCycle ++ [(now, False)] }
+        in (reverse (closed:older), ())
+
+recordProductionPlotResult :: ComparisonRuntime -> Bool -> IO ()
+recordProductionPlotResult runtime passed = atomicModifyIORef' (comparisonPlotResults runtime) $ \cycles ->
+  case reverse cycles of
+    [] -> (cycles, ())
+    current:older -> case triggerVerdict current of
+      Just _ -> (cycles, ())
+      Nothing -> (reverse (current {triggerVerdict = Just passed}:older), ())
 
 comparisonBusy :: ComparisonRuntime -> IO Bool
 comparisonBusy runtime = do
@@ -138,6 +187,7 @@ triggerRising runtime triggered = do
   previous <- atomicModifyIORef' (comparisonTriggerHeld runtime) $ \previous -> (triggered, previous)
   if previous == triggered then pure () else do
     now <- getMonotonicTimeNSec
+    recordTriggerTransition runtime now triggered
     writeIORef (comparisonTriggerHighSince runtime) (if triggered then Just now else Nothing)
     writeIORef (comparisonTriggerWaitWarned runtime) False
     hPutStrLn stderr ("[EngravingCompare] PLC trigger " ++ if triggered then "HIGH" else "LOW (rearmed)")

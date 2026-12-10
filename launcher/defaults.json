@@ -140,7 +140,8 @@
         "modbus_port": 4998
       },
       "environment": {},
-      "ocr_dispatch": "gpu"
+      "ocr_dispatch": "gpu",
+      "production_plot_capacity": 10
     }
   ]
 }

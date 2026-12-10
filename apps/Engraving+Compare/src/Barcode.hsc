@@ -130,4 +130,26 @@ modbusTrigger = if PD.debugMode then do
 
   }|] >>= peekCAString
 
-
+-- The production chart needs to distinguish a measured LOW/HIGH from a
+-- failed Modbus read. Keep its edge history unchanged on communication errors.
+modbusTriggerSample :: IO (Maybe Bool)
+modbusTriggerSample = if PD.debugMode then Just <$> PD.consumeDebugTrigger else do
+  [C.block| int {
+    uint16_t registers[1] = {0};
+    static bool lastSuccessfulTrigger = false;
+    static bool readFailed = false;
+    const int status = mb->modbus_read_holding_registers(0, 1, registers);
+    if (status != 0) {
+      if (!readFailed) std::cerr << "[Modbus] ERROR reading trigger; waveform retains last measured level; result="
+                               << status << "; " << mb->error_msg << "\n";
+      readFailed = true;
+      return -1;
+    }
+    if (readFailed) std::cerr << "[Modbus] trigger read recovered\n";
+    readFailed = false;
+    lastSuccessfulTrigger = registers[0] == 77;
+    return lastSuccessfulTrigger ? 1 : 0;
+  }|] >>= \sample -> pure $ case sample of
+    -1 -> Nothing
+    0 -> Just False
+    _ -> Just True

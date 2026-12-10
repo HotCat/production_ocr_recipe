@@ -110,6 +110,9 @@ def validate_config(config: dict) -> None:
             raise ValueError(f"{identity}: use_angle_cls 必须是 true 或 false")
         if program.get("ocr_dispatch", "cpu") not in ("cpu", "gpu", "auto"):
             raise ValueError(f"{identity}: ocr_dispatch 必须是 cpu、gpu 或 auto")
+        plot_capacity = program.get("production_plot_capacity", 10)
+        if identity == "Engraving+Compare" and (type(plot_capacity) is not int or not 5 <= plot_capacity <= 100):
+            raise ValueError(f"{identity}: production_plot_capacity 必须是 5 到 100 的整数")
         if not isinstance(program.get("name"), str) or not program["name"].strip():
             raise ValueError(f"{identity}: 程序名称不能为空")
         command = program.get("command")
@@ -185,6 +188,12 @@ def launch_spec(config: dict, program: dict, repository: Path = REPOSITORY) -> d
             raise ValueError(f"命令模板无效: {value}") from error
     # Environment entries may contain paths based on the repository, too.
     environment = {key: expand(value) for key, value in program.get("environment", {}).items()}
+    if program["id"] == "Engraving+Compare":
+        # JSON-only ring-buffer setting: deliberately no inspector UI control.
+        capacity = program.get("production_plot_capacity", 10)
+        if type(capacity) is not int or not 5 <= capacity <= 100:
+            raise ValueError("production_plot_capacity 必须是 5 到 100 的整数")
+        environment["ENGRAVING_COMPARE_PLOT_CAPACITY"] = str(capacity)
     environment.update(bound_values)
     # Configuration is authoritative even if the parent shell/extra environment
     # contains OCR_DEBUG_MODE. No operator UI control can change this flag.

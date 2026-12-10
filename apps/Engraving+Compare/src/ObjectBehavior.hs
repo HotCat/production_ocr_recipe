@@ -33,7 +33,7 @@ import           FRP.Yampa
 import           Object
 import           Parser
 import           Data.IORef
-import           Control.Monad (when, void, unless)
+import           Control.Monad (when, void, unless, forM_)
 import           Graphics.GL
 import           Graphics.UI.GLFW  hiding (getWindowPos, getWindowSize)
 import qualified Data.Map.Strict as Map
@@ -89,6 +89,7 @@ import OpenCV.Video.MotionAnalysis
 import Control.Monad.Primitive
 
 import Data.Time
+import GHC.Clock (getMonotonicTimeNSec)
 
 import Data.StateVar
   ( HasGetter(get), HasSetter, ($=!) )
@@ -277,25 +278,177 @@ showConsole' sg = proc oi -> do
 overLord :: ComparisonRuntime -> SF GameInput RegulSF
 overLord runtime = proc oi -> do
   clearOk <- holdAfter 3.0 "production-ok-hold" >>> edge -< oi
+  flash <- repeatedly 0.2 () -< ()
+  illuminated <- accumHold True -< flash `tag` not
   returnA -< (\env ctrlMaps fontSet -> do
     refs <- get ctrlMaps
     let Just (CombHub1 ok) = Map.lookup "production-ok-count" refs
+        Just (OcrHub1 stateRef) = Map.lookup "batchocr-state-variable" refs
     when (isEvent clearOk) $ ok $=! 0
     bracket_ (pushFont (msyhlFont fontSet)) popFont $
       bracket_ (begin3 "刻字比对结果") end $ do
+        production <- readIORef (comparisonPending runtime)
+        result <- readIORef (comparisonLastResult runtime)
+        state <- get stateRef
+        now <- getMonotonicTimeNSec
+        indicatorUntil <- readIORef (comparisonIndicatorUntil runtime)
+        -- Read live references so a newly queued inspection immediately
+        -- replaces the previous OK/NG with yellow. Drawing never resets the
+        -- recognition state or changes the PLC verdict/production counters.
+        let displayedState = if isJust production then OcrPending
+              else if isNothing result || now >= indicatorUntil then OcrUnknown else state
+        drawRecognitionIndicator illuminated displayedState
         text "预设文字："
         readIORef (comparisonPreset runtime) >>= text
         pending <- comparisonBusy runtime
         when pending $ text "正在识别，请等待检测完成"
         held <- readIORef (comparisonTriggerHeld runtime)
         when (held && not pending) $ text "PLC触发保持高电平：等待PLC复位后接收下一件"
-        result <- readIORef (comparisonLastResult runtime)
         case result of
           Nothing -> text "等待检测"
           Just value -> do
             text "识别文字："
             text (T.pack (recognizedText value))
-            text (T.pack ((if comparisonPassed value then "OK " else "NG ") ++ comparisonDetail value)))
+            text (T.pack ((if comparisonPassed value then "OK " else "NG ") ++ comparisonDetail value))
+    bracket_ (pushFont (msyhlFont fontSet)) popFont $
+      drawProductionWaveform runtime)
+
+-- Match the barcode app's 100 x 100 rectangle and 0.2 s blink cadence.
+-- Pending remains solid yellow; verdicts blink for 0.8 s, then turn neutral.
+-- The visual timeout preserves the last text, counters and PLC verdict.
+setRecognitionVerdict :: ComparisonRuntime -> IORef OcrState -> OcrState -> IO ()
+setRecognitionVerdict runtime stateRef state = do
+  now <- getMonotonicTimeNSec
+  writeIORef (comparisonIndicatorUntil runtime) (now + 800000000)
+  stateRef $=! state
+
+drawRecognitionIndicator :: Bool -> OcrState -> IO ()
+drawRecognitionIndicator illuminated state = do
+  ImVec2 x y <- getCursorScreenPos
+  drawList <- getWindowDrawList
+  let color = case state of
+        OcrPending -> Raw.imCol32 255 255 0 0xFF
+        OcrPass | illuminated -> Raw.imCol32 0 255 0 0xFF
+        OcrFail | illuminated -> Raw.imCol32 255 0 0 0xFF
+        _ -> Raw.imCol32 0 0 0 0xFF
+      label = case state of
+        OcrPass -> "识别状态：OK"
+        OcrFail -> "识别状态：NG"
+        OcrPending -> "识别状态：正在识别"
+        OcrUnknown -> "识别状态：等待检测"
+  Foreign.with (ImVec2 x y) $ \pMin ->
+    Foreign.with (ImVec2 (x+100) (y+100)) $ \pMax ->
+      DrawList.addRectFilled drawList pMin pMax color 0 ImDrawFlags_None
+  void $ invisibleButton "##engraving-recognition-indicator" (ImVec2 100 100) ImGuiButtonFlags_None
+  sameLine
+  text label
+
+-- Plot sampled PLC levels as a real square wave. Pulse widths and low intervals
+-- are based on successful Modbus reads; colored markers show the OCR verdict.
+drawProductionWaveform :: ComparisonRuntime -> IO ()
+drawProductionWaveform runtime = bracket_ (begin3 "生产结果趋势") end $ do
+  cycles <- readIORef (comparisonPlotResults runtime)
+  now <- getMonotonicTimeNSec
+  let count = length cycles
+      capacity = comparisonPlotCapacity runtime
+      okCount = length (filter (== Just True) (map triggerVerdict cycles))
+      ngCount = length (filter (== Just False) (map triggerVerdict cycles))
+      transitions = concatMap triggerEdges cycles
+      startTime = case transitions of
+        [] -> now
+        (timestamp,_):_ -> timestamp
+      endTime = max (startTime + 1) $ case reverse transitions of
+        [] -> now
+        (timestamp,_):_ -> max now timestamp
+      duration = fromIntegral (endTime - startTime) / 1000000000 :: Float
+  text $ T.pack ("最近 " ++ show count ++ "/" ++ show capacity ++
+    " 个PLC触发周期    已判定 OK " ++ show okCount ++ " / NG " ++ show ngCount ++
+    "    青色=高电平，灰色=低电平；绿/红标记=OK/NG")
+  text "寄存器0=77：HIGH    寄存器0≠77：LOW"
+  ImVec2 originX originY <- getCursorScreenPos
+  let left = originX + 46
+      top = originY + 8
+      width = 720
+      height = 116
+      high = top + 20
+      low = top + 88
+      xAt timestamp = left + width *
+        (fromIntegral (timestamp - startTime) / 1000000000) / max 0.001 duration
+      gray = Raw.imCol32 145 145 145 0xFF
+      cyan = Raw.imCol32 0 220 255 0xFF
+      green = Raw.imCol32 0 230 0 0xFF
+      red = Raw.imCol32 255 35 35 0xFF
+  drawList <- getWindowDrawList
+  let
+      line x1 y1 x2 y2 color thickness =
+        Foreign.with (ImVec2 x1 y1) $ \p1 -> Foreign.with (ImVec2 x2 y2) $ \p2 ->
+          DrawList.addLine drawList p1 p2 color thickness
+      bar x1 y1 x2 y2 color =
+        Foreign.with (ImVec2 x1 y1) $ \p1 -> Foreign.with (ImVec2 x2 y2) $ \p2 ->
+          DrawList.addRectFilled drawList p1 p2 color 0 ImDrawFlags_None
+  reserved <- newIORef (ImVec2 780 142)
+  dummy reserved
+  line left high (left+width) high gray 1
+  line left low (left+width) low gray 1
+  line left top (left+width) top gray 1
+  line left (top+height) (left+width) (top+height) gray 1
+  line left top left (top+height) gray 1
+  line (left+width) top (left+width) (top+height) gray 1
+  if null transitions then do
+    line left (top+height/2) (left+width) (top+height/2) gray 2
+    text "等待PLC触发信号"
+  else do
+    let segments = zip transitions (drop 1 transitions)
+        (firstTime, firstLevel) = head transitions
+        drawSegments _ [] = pure ()
+        drawSegments level (((timestamp,_),(nextTimestamp,nextLevel)):rest) = do
+          let y = if level then high else low
+              color = if level then cyan else gray
+              nextX = xAt nextTimestamp
+          line (xAt timestamp) y nextX y color 5
+          when (level /= nextLevel) $ line nextX high nextX low color 2
+          drawSegments nextLevel rest
+        lastLevel = snd (last transitions)
+        lastTimestamp = fst (last transitions)
+        lastY = if lastLevel then high else low
+    bar (xAt firstTime-2) (if firstLevel then high-5 else low-5)
+      (xAt firstTime+2) (if firstLevel then high+5 else low+5) cyan
+    drawSegments firstLevel segments
+    line (xAt lastTimestamp) lastY (left+width) lastY (if lastLevel then cyan else gray) 5
+    forM_ cycles $ \cycle -> case triggerEdges cycle of
+      [] -> pure ()
+      (riseTime,_):_ -> do
+        let markerColor = case triggerVerdict cycle of
+              Just True -> green
+              Just False -> red
+              Nothing -> gray
+            x = xAt riseTime
+        bar (x-4) (top+height+2) (x+4) (top+height+10) markerColor
+    text $ T.pack ("横轴=" ++ show duration ++ "秒；每个方块标记对应一个触发周期及其OK/NG判定")
+  text $ T.pack $ case reverse cycles of
+    [] -> ""
+    newestFirst -> "最近周期（新→旧）：" ++ unwords
+      [describeCycle cycles index cycle | (index,cycle) <- take 5 (reverse (zip [0..] cycles))]
+  where
+    describeCycle allCycles index cycle = case triggerEdges cycle of
+      [] -> "无边沿"
+      (rise,_):rest ->
+        let fall = case reverse rest of
+              (timestamp,False):_ -> Just timestamp
+              _ -> Nothing
+            highMs = maybe (Nothing) (\timestamp -> Just (fromIntegral (timestamp-rise) / 1000000 :: Double)) fall
+            previousFall = case take index allCycles of
+              [] -> Nothing
+              previous -> case reverse (triggerEdges (last previous)) of
+                (timestamp,False):_ -> Just timestamp
+                _ -> Nothing
+            lowText = maybe "低间隔=未知" (\timestamp -> "低=" ++ show (round ((fromIntegral (rise-timestamp)/1000000)::Double) :: Int) ++ "ms") previousFall
+            highText = maybe "高=仍保持" (\ms -> "高=" ++ show (round ms :: Int) ++ "ms") highMs
+            verdict = case triggerVerdict cycle of
+              Just True -> "OK"
+              Just False -> "NG"
+              Nothing -> "待判"
+        in lowText ++ "/" ++ highText ++ "/" ++ verdict
 
 dragFloat' :: (HasSetter ref Float, HasGetter ref Float) => Env -> (Float, Bool) -> Text -> ref -> Float -> Float -> Float -> IO ()
 dragFloat' env (val, changed) target ref speed minValue maxValue = do
@@ -679,7 +832,7 @@ serialNumOCR' runtime sg = proc oi -> do
                           inspection { comparisonPassed = False
                             , comparisonDetail = "预设文字或参数列表已改变，旧检测结果已丢弃" }
                         writeIORef (comparisonLastResult runtime) (Just failed)
-                        ocrState $=! OcrFail
+                        setRecognitionVerdict runtime ocrState OcrFail
                         modifyIORef' ng (+1)
                         modbusNg
                       atomically $ writeTChan collect_batch "NG 预设文字或参数列表已改变，旧检测结果已丢弃，请重新触发\n"
@@ -693,12 +846,14 @@ serialNumOCR' runtime sg = proc oi -> do
                         writeIORef (comparisonLastResult runtime) (Just verdict)
                         when (verdict /= inspection) $ atomically $ writeTChan collect_batch (formatComparison verdict)
                         if comparisonPassed verdict then do
-                          ocrState $=! OcrPass
+                          setRecognitionVerdict runtime ocrState OcrPass
                           modifyIORef' ok (+1)
+                          recordProductionPlotResult runtime True
                           modbusOk
                         else do
-                          ocrState $=! OcrFail
+                          setRecognitionVerdict runtime ocrState OcrFail
                           modifyIORef' ng (+1)
+                          recordProductionPlotResult runtime False
                           modbusNg
 
                   let subRect = toRect $ HRect (V2 ((round x)+(round b40)+fromIntegral b12) ((round y)+(round b41)+fromIntegral b13)) (V2 (round (w/b10)) (round (h/b10)))
@@ -717,8 +872,10 @@ serialNumOCR' runtime sg = proc oi -> do
                         else do
                           when production PD.finishDebugTrigger
                           atomically $ writeTChan collect "[忙] 上一次检测尚未完成，请等待结果后重新触发\n"
-                  triggered <- (== "ok") <$> modbusTrigger
-                  rising <- triggerRising runtime triggered
+                  triggerSample <- modbusTriggerSample
+                  rising <- case triggerSample of
+                    Nothing -> pure False
+                    Just level -> triggerRising runtime level
                   when (rising || isEvent b21') $ submitInspection True
 
                   let FontSet{..} = fontSet
