@@ -13,6 +13,7 @@ case "$application" in
   Barcode+Sequence+Engraving) config_name=sequence2 ;;
   Engraving+Sequence) config_name=sequence3 ;;
   Engraving+Compare) config_name=engraving-compare ;;
+  PackagingBack+Compare) config_name=packaging-back-compare ;;
   *) echo "Unknown application: $application" >&2; exit 2 ;;
 esac
 

@@ -9,6 +9,7 @@ import time
 import unittest
 from unittest.mock import patch
 
+from launcher.config import ConfigStore, launch_spec
 from launcher.processes import AlreadyRunning, ProcessManager
 
 
@@ -88,6 +89,29 @@ raise SystemExit(int(os.environ.get('TEST_EXIT', '0')))
         wait_for(lambda: not self.manager.status('two')['running'])
         self.assertTrue(self.manager.status('one')['running'])
         self.assertEqual(self.manager.status('two')['exit_code'], 7)
+
+    def test_comparison_stations_run_concurrently_with_isolated_logs_and_locks(self):
+        config = ConfigStore(self.root / 'config.json').load()
+        original, clone = config['programs'][-2:]
+        for program in (original, clone):
+            key = program['instance_key']
+            launch = launch_spec(config, program)
+            spec = self.spec(key)
+            spec['name'] = program['name']
+            spec['environment'].update(launch['environment'])
+            spec['environment']['TEST_CAMERA'] = launch['environment'][program['parameters']['camera']]
+            self.manager.launch(key, spec)
+            wait_for(lambda: self.running(key))
+            wait_for(lambda: program['values']['camera'] in self.manager.log_tail(key))
+            with self.assertRaises(AlreadyRunning):
+                self.manager.launch(key, spec)
+        first, second = (p['instance_key'] for p in (original, clone))
+        self.assertNotEqual(self.manager.paths(first), self.manager.paths(second))
+        self.assertNotIn(clone['values']['camera'], self.manager.log_tail(first))
+        self.assertNotIn(original['values']['camera'], self.manager.log_tail(second))
+        (self.root / (first + '.stop')).touch()
+        wait_for(lambda: not self.manager.status(first)['running'])
+        self.assertTrue(self.manager.status(second)['running'])
 
     def test_console_timing_and_utf8_are_not_split_at_pipe_read_boundaries(self):
         self.script.write_text('''import os, time

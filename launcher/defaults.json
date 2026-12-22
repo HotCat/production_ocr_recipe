@@ -142,6 +142,29 @@
       "environment": {},
       "ocr_dispatch": "gpu",
       "production_plot_capacity": 10
+    },
+    {
+      "id": "PackagingBack+Compare",
+      "instance_key": "PackagingBack+Compare",
+      "name": "包装盒背面文字比对",
+      "command": [
+        "{repo}/scripts/run-app.sh",
+        "PackagingBack+Compare"
+      ],
+      "cwd": "{repo}",
+      "parameters": {
+        "camera": "PACKAGING_BACK_COMPARE_CAMERA",
+        "modbus_host": "PACKAGING_BACK_COMPARE_MODBUS_HOST",
+        "modbus_port": "PACKAGING_BACK_COMPARE_MODBUS_PORT"
+      },
+      "values": {
+        "camera": "MV-SUA131GC#0",
+        "modbus_host": "192.168.0.68",
+        "modbus_port": 4998
+      },
+      "environment": {},
+      "ocr_dispatch": "gpu",
+      "production_plot_capacity": 10
     }
   ]
 }

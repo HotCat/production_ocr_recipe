@@ -26,6 +26,7 @@ APP_COLUMNS = {
     'Barcode+Sequence+Engraving': {'barcode', 'serial_number', 'detected_text', 'bank', 'integrity_guard', 'reverse', 'packaging_text_guard', 'packaging_detected_text', 'packaging_preset_text'},
     'Engraving+Sequence': {'serial_number', 'detected_text', 'reverse', 'packaging_text_guard', 'packaging_detected_text', 'packaging_preset_text'},
     'Engraving+Compare': {'detected_text', 'preset_text'},
+    'PackagingBack+Compare': {'detected_text', 'preset_text'},
 }
 
 

@@ -82,7 +82,7 @@ logDirectory = do
       dataHome <- fromMaybe (home </> ".local/share") <$> lookupEnv "XDG_DATA_HOME"
       pure (dataHome </> "production-ocr/production-logs")
 
--- All five Haskell clients share an attached clock database. Serialize their
+-- All Haskell clients share an attached clock database. Serialize their
 -- connection setup/migration and short write transactions in a consistent order
 -- to avoid schema-lock deadlocks between concurrent SQLite ATTACH operations.
 -- POSIX releases this advisory lock on close/crash; the file is never deleted.
@@ -119,7 +119,7 @@ prepareClock directory = bracket (open (directory </> "clock.sqlite3")) close $ 
 
 withLog :: String -> (Connection -> IO a) -> IO a
 withLog app action = do
-  unless (app `elem` ["Barcode+Sequence", "Barcode+Sequence+Barcode", "Barcode+Sequence+Engraving", "Engraving+Sequence", "Engraving+Compare"]) $
+  unless (app `elem` ["Barcode+Sequence", "Barcode+Sequence+Barcode", "Barcode+Sequence+Engraving", "Engraving+Sequence", "Engraving+Compare", "PackagingBack+Compare"]) $
     ioError (userError "Unknown production application")
   directory <- logDirectory
   createDirectoryIfMissing True directory

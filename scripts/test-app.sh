@@ -9,7 +9,7 @@ application=$1
 shift
 case "$application" in
   Barcode+Sequence|Barcode+Sequence+Barcode|Barcode+Sequence+Engraving) runner=tests/run_barcode_guard_tests.sh ;;
-  Engraving+Compare) runner=tests/run_engraving_compare_tests.sh ;;
+  Engraving+Compare|PackagingBack+Compare) runner=tests/run_engraving_compare_tests.sh ;;
   Engraving+Sequence) runner=tests/run_ocr_tests.sh ;;
   *) echo "Unknown application: $application" >&2; exit 2 ;;
 esac

@@ -1,6 +1,6 @@
 # Production OCR applications
 
-Five Haskell/OpenCV production clients and their shared, locally modified source
+Six Haskell/OpenCV production clients and their shared, locally modified source
 dependencies. All camera SDKs, compiled programs/libraries, build caches, OCR
 models, Python environments, production databases and old source backups are
 excluded from Git.
@@ -11,20 +11,23 @@ excluded from Git.
 | `Barcode+Sequence+Barcode` | Product/packaging barcodes match verbatim; independent print guards and product continuity | `DOUBLE_BARCODE_CAMERA` |
 | `Barcode+Sequence+Engraving` | Barcode continuity/print guard plus engraved serial comparison | `BARCODE_ENGRAVING_CAMERA` |
 | `Engraving+Sequence` | Engraved serial continuity | `SEQUENCE_CAMERA` |
-| `Engraving+Compare` | Mixed Chinese/English engraving equals a saved preset; no sequence mechanism | `ENGRAVING_COMPARE_CAMERA` |
+| `Engraving+Compare` | Mixed Chinese/English text contains a saved preset; no sequence mechanism | `ENGRAVING_COMPARE_CAMERA` |
+| `PackagingBack+Compare` | 包装盒背面文字比对; independent preset/ROI, camera and logs | `PACKAGING_BACK_COMPARE_CAMERA` |
 
-Camera defaults are `Hikvision`. This selects the unique Hikvision/Hikrobot
+The first five camera defaults are `Hikvision`; `PackagingBack+Compare` defaults
+to `MV-SUA131GC#0` so it can use a different camera concurrently. `Hikvision`
+selects the unique Hikvision/Hikrobot
 USB3 or GigE device by manufacturer, ignoring third-party MVS entries. To select
 one of multiple Hikvision cameras, use `Hikvision:SERIAL`. See
 [docs/CAMERA_SELECTION.md](docs/CAMERA_SELECTION.md). Each application keeps its
 existing production workflow and calibration namespace. `Engraving+Compare` includes immediate preset
-persistence and restores the last saved profile on startup. Its whole-text rule
-ignores whitespace and treats `：`/`:` equally; case and other punctuation matter.
+persistence and restores the last saved profile on startup. Both comparison apps use preset substring matching,
+ignore whitespace and treat `：`/`:` equally; case and other punctuation matter.
 
 ## Layout
 
 ```text
-apps/                    Five independent Camera executables and their tests
+apps/                    Six independent Camera executables and their tests
 assets/                  Shared fonts, textures and splash image
 services/paddleocr_service/  One shared ZeroMQ/PaddleOCR service
 dependencies/           Local source snapshots (no submodule checkout required)
@@ -37,7 +40,7 @@ dependencies/           Local source snapshots (no submodule checkout required)
 scripts/                 Build, local SDK paths, launch, service setup and audit
 ```
 
-The five Cabal packages are all named `Camera`, so build one application at a
+The six Cabal packages are all named `Camera`, so build one application at a
 time using its own Stack file. Each references the same libraries in
 `dependencies/`; these are real source copies, including local modifications,
 not references to the old workstation checkout.
@@ -62,7 +65,7 @@ python3 scripts/configure-local.py \
 
 scripts/build-native.sh
 scripts/build-app.sh 'Engraving+Compare'
-# Or build all five clients:
+# Or build all six clients:
 scripts/build-all.sh
 ```
 
@@ -79,7 +82,9 @@ the OCR workflows only use part of that API. See [dependencies/README.md](depend
 ## Operator launcher
 
 The PySide6 launcher provides a program list, a camera/Modbus parameter inspector,
-status tracking and one managed instance per program. Program availability is
+status tracking and one managed instance per program.
+For the independent **包装盒背面文字比对** station, including how to add its entry
+to an existing launcher JSON, see [the station guide](docs/PACKAGING_BACK_COMPARE.md). Program availability is
 managed entirely through its JSON configuration; the UI has no add/remove
 controls. Parameters can be extended through configuration definitions.
 
@@ -108,7 +113,8 @@ queue time. Per-app JSON `ocr_dispatch` selects `cpu`, `gpu` or `auto` without
 adding operator UI controls. See [GPU dispatch and offline deployment](docs/GPU_OCR_DEPLOYMENT.md)
 for the isolated CUDA runtime and portable service/model bundle.
 
-Each request selects its model profile. `Engraving+Compare` uses the Chinese
+Each request selects its model profile. `Engraving+Compare` and
+`PackagingBack+Compare` use the Chinese
 PP-OCRv6 medium pipeline; the other four applications' primary checks use the original
 `ch_PP-OCRv3_det_infer` + `en_PP-OCRv3_rec_infer` weights, with angle
 classification disabled. Import the legacy weights/dictionary once as described
@@ -157,7 +163,7 @@ repository import are recorded in [docs/VALIDATION.md](docs/VALIDATION.md).
 The existing Debian packaging tools are retained under
 `apps/Engraving+Sequence/packaging`; they build the original `engraving-sequence`
 client package and a separate shared OCR package. They are not yet a generic
-installer for all five client identities. Generated SDK/runtime bundles must
+installer for all six client identities. Generated SDK/runtime bundles must
 stay outside Git.
 
 See [THIRD_PARTY.md](THIRD_PARTY.md) for component notices. The import preserves
@@ -165,7 +171,7 @@ the production working directories; development takes place in this new clone.
 
 ## Production records
 
-All five clients record final OK/NG decisions in per-application SQLite databases.
+All six clients record final OK/NG decisions in per-application SQLite databases.
 The launcher inspector's **生产记录 / 日历** button opens date distribution and
 query views. Shared persisted clock protection blocks production launches after
 system time regresses. See [launcher/README.md](launcher/README.md#production-history-and-offline-clock-protection)

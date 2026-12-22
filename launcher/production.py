@@ -13,7 +13,7 @@ from .config import REPOSITORY
 SCHEMA_DIRECTORY = REPOSITORY / 'shared/production-log'
 CLOCK_FLOOR_US = int((SCHEMA_DIRECTORY / 'clock-floor-us.txt').read_text())
 APPLICATIONS = ('Barcode+Sequence', 'Barcode+Sequence+Barcode', 'Barcode+Sequence+Engraving',
-                'Engraving+Sequence', 'Engraving+Compare')
+                'Engraving+Sequence', 'Engraving+Compare', 'PackagingBack+Compare')
 
 
 def production_directory() -> Path:

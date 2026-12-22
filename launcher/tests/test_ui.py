@@ -52,8 +52,8 @@ class LauncherUiTests(unittest.TestCase):
         self.app.processEvents()
         self.temporary.cleanup()
 
-    def test_five_programs_inspector_and_independent_saved_settings(self):
-        self.assertEqual(self.window.program_list.topLevelItemCount(), 5)
+    def test_six_programs_inspector_and_independent_saved_settings(self):
+        self.assertEqual(self.window.program_list.topLevelItemCount(), 6)
         self.assertIsInstance(self.window.editors['camera'], QComboBox)
         self.assertIsInstance(self.window.editors['modbus_host'], QLineEdit)
         self.window.editors['modbus_host'].setText('10.0.0.10')

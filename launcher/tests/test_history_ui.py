@@ -70,6 +70,27 @@ class HistoryUiTests(unittest.TestCase):
         window.query()
         self.assertEqual({window.table.item(i,column).text() for i in range(window.table.rowCount())}, {'开启','关闭'})
 
+    def test_packaging_back_history_shows_only_its_own_preset_and_detected_text(self):
+        history = ProductionHistory('PackagingBack+Compare', self.root)
+        with sqlite3.connect(history.path) as db:
+            db.execute((SCHEMA_DIRECTORY / 'events.sql').read_text())
+            db.execute('''INSERT INTO production_events(app,occurred_at_us,timestamp_utc,timestamp_local,
+                local_date,result,preset_text,detected_text,reason) VALUES(?,?,?,?,?,?,?,?,?)''',
+                (history.app, 456, '2026-11-17T00:00:00Z', '2026-11-17T08:00:00+0800',
+                 '2026-11-17', 'NG', '背面文字', '背面错字', '预设文字未匹配'))
+        window = ProductionHistoryWindow(history, '包装盒背面文字比对')
+        self.addCleanup(self.dispose, window)
+        window.calendar.setCurrentPage(2026, 11)
+        window.choose_day(QDate(2026,11,17))
+        self.assertEqual(window.table.rowCount(), 1)
+        self.assertEqual(window.rows[0]['app'], 'PackagingBack+Compare')
+        columns = dict(window.columns)
+        self.assertIn('preset_text', columns)
+        self.assertIn('detected_text', columns)
+        self.assertNotIn('barcode', columns)
+        self.assertEqual(window.rows[0]['preset_text'], '背面文字')
+        self.assertEqual(window.calendar.counts['2026-11-17']['ng'], 1)
+
     def test_launcher_opens_reusable_history_and_blocks_all_launches_for_bad_clock(self):
         store=ConfigStore(self.root/'config.json');store.load()
         manager=ProcessManager(self.root/'state',self.root)

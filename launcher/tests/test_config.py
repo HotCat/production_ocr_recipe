@@ -1,10 +1,12 @@
 import copy
 import json
 from pathlib import Path
+import subprocess
+import sys
 import tempfile
 import unittest
 
-from launcher.config import ConfigStore, launch_spec, validate_config
+from launcher.config import ConfigStore, REPOSITORY, launch_spec, validate_config
 
 
 class ConfigurationTests(unittest.TestCase):
@@ -16,7 +18,7 @@ class ConfigurationTests(unittest.TestCase):
         self.config = self.store.load()
 
     def test_defaults_and_independent_per_program_values(self):
-        self.assertEqual(len(self.config['programs']), 5)
+        self.assertEqual(len(self.config['programs']), 6)
         first, second = self.config['programs'][:2]
         first['values']['modbus_host'] = '10.20.30.40'
         self.store.update(self.config)
@@ -136,13 +138,56 @@ class ConfigurationTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'production_plot_capacity'):
                 launch_spec(self.config, program)
 
+    def test_packaging_back_comparison_has_independent_settings_and_capacity(self):
+        original, clone = self.config['programs'][-2:]
+        original_before = copy.deepcopy(original)
+        self.assertEqual(clone['id'], 'PackagingBack+Compare')
+        self.assertNotEqual(original['instance_key'], clone['instance_key'])
+        self.assertNotEqual(original['values']['camera'], clone['values']['camera'])
+        clone['values']['modbus_host'] = '10.20.30.41'
+        clone['production_plot_capacity'] = 25
+        spec = launch_spec(self.config, clone)
+        self.assertEqual(spec['environment']['PACKAGING_BACK_COMPARE_CAMERA'], 'MV-SUA131GC#0')
+        self.assertEqual(spec['environment']['PACKAGING_BACK_COMPARE_MODBUS_HOST'], '10.20.30.41')
+        self.assertEqual(spec['environment']['PACKAGING_BACK_COMPARE_PLOT_CAPACITY'], '25')
+        self.assertEqual(spec['environment']['PADDLEOCR_DISPATCH'], 'gpu')
+        self.assertFalse(any(key.startswith('ENGRAVING_COMPARE_') for key in spec['environment']))
+        self.assertEqual(original, original_before)
+        for invalid in (4, 101, True, '10', None):
+            clone['production_plot_capacity'] = invalid
+            with self.assertRaisesRegex(ValueError, 'production_plot_capacity'):
+                validate_config(self.config)
+            with self.assertRaisesRegex(ValueError, 'production_plot_capacity'):
+                launch_spec(self.config, clone)
+
+    def test_add_packaging_back_to_site_config_preserves_settings_and_is_idempotent(self):
+        site = copy.deepcopy(self.config)
+        site['programs'].pop()
+        site['programs'][4]['values']['modbus_host'] = '10.20.30.99'
+        site['programs'][4]['production_plot_capacity'] = 100
+        site['cameras'].remove('MV-SUA131GC#0')
+        self.store.update(site)
+        before = self.path.read_bytes()
+        command = [sys.executable, str(REPOSITORY / 'scripts/add-packaging-back-compare.py'), '--config', str(self.path)]
+        subprocess.run(command, check=True, capture_output=True, text=True)
+        restored = ConfigStore(self.path).load()
+        self.assertEqual(restored['programs'][:-1], site['programs'])
+        self.assertEqual(restored['programs'][-1]['id'], 'PackagingBack+Compare')
+        backups = list(self.path.parent.glob('config.json.before-packaging-back-*'))
+        self.assertEqual(len(backups), 1)
+        self.assertEqual(backups[0].read_bytes(), before)
+        after = self.path.read_bytes()
+        subprocess.run(command, check=True, capture_output=True, text=True)
+        self.assertEqual(self.path.read_bytes(), after)
+        self.assertEqual(list(self.path.parent.glob('config.json.before-packaging-back-*')), backups)
+
     def test_external_program_list_edits_are_not_overwritten(self):
         config = copy.deepcopy(self.config)
         config['programs'].pop()
         self.path.write_text(json.dumps(config))
         with self.assertRaisesRegex(ValueError, '外部修改'):
             self.store.update(self.config)
-        self.assertEqual(len(ConfigStore(self.path).load()['programs']), 4)
+        self.assertEqual(len(ConfigStore(self.path).load()['programs']), 5)
 
     def test_empty_program_list_valid_and_malformed_file_preserved(self):
         config = copy.deepcopy(self.config)

@@ -56,7 +56,7 @@ manual PWM is active, the last duty may remain until firmware/driver reset;
 verify the BIOS restores control after reboot. For production, validate the
 mapped fan and temperature response under load before enabling this feature.
 
-The default five entries use `scripts/run-app.sh`, which sets the working
+The default six entries use `scripts/run-app.sh`, which sets the working
 directory, seeds missing Scheme profiles and loads native libraries. After
 configuring non-system SDK paths with `scripts/configure-local.py`, its ignored
 `runtime-libraries.local.json` also supplies those paths when launching from the
@@ -202,6 +202,27 @@ Booleans are passed as `1`/`0`. An empty environment binding is allowed when the
 value is supplied through a `{parameter_key}` command argument instead.
 Applications must actually support a parameter before it can affect behavior.
 
+## Independent back-of-box station
+
+**包装盒背面文字比对** (`PackagingBack+Compare`) is a separate clone of
+**刻字与预设文字比对**. Its default camera is `MV-SUA131GC#0`, with separate saved
+ROI/preset profiles, single-instance lock, runtime log and SQLite history. Both
+apps share the existing Chinese v6 medium GPU service; concurrent requests are
+queued for the worker. No service configuration or model copy is required.
+
+Existing launcher JSON files are intentionally preserved during upgrades. To
+add this station while retaining all site settings, run:
+
+```sh
+python3 scripts/add-packaging-back-compare.py
+# Or supply --config /path/to/site.json
+```
+
+The script backs up an existing JSON before adding the entry and is safe to run
+again. Restart the launcher to load the new code; select the new station, set
+its camera/PLC endpoint, and calibrate/save its own ROI and preset. See the
+[station guide](../docs/PACKAGING_BACK_COMPARE.md) for paths and deployment.
+
 ## Existing client mappings
 
 | Program | Camera environment | Modbus environment prefix |
@@ -211,6 +232,7 @@ Applications must actually support a parameter before it can affect behavior.
 | Barcode+Sequence+Engraving | BARCODE_ENGRAVING_CAMERA | BARCODE_ENGRAVING |
 | Engraving+Sequence | SEQUENCE_CAMERA | SEQUENCE |
 | Engraving+Compare | ENGRAVING_COMPARE_CAMERA | ENGRAVING_COMPARE |
+| PackagingBack+Compare | PACKAGING_BACK_COMPARE_CAMERA | PACKAGING_BACK_COMPARE |
 
 Modbus variables are `<PREFIX>_MODBUS_HOST`, `_MODBUS_PORT` and optionally
 `_MODBUS_SLAVE`. The defaults remain `192.168.0.68`, `4998`, slave `3`.
@@ -271,7 +293,7 @@ double-click a row for all fields and complete text. Click 查询 / 刷新 for n
 records while the production app is running. History remains accessible when the
 clock guard blocks launches.
 
-The five apps each write their own SQLite database. The default directory is:
+The six apps each write their own SQLite database. The default directory is:
 
 ```
 ~/.local/share/production-ocr/production-logs/
@@ -280,6 +302,7 @@ The five apps each write their own SQLite database. The default directory is:
   Barcode+Sequence+Engraving.sqlite3
   Engraving+Sequence.sqlite3
   Engraving+Compare.sqlite3
+  PackagingBack+Compare.sqlite3
   clock.sqlite3
 ```
 
@@ -306,6 +329,7 @@ without a completed PLC signal.
 | Barcode+Sequence+Engraving | Full decoded barcode, serial and full OCR text, integrity guard, Reverse, bank name/index/serial length |
 | Engraving+Sequence | Numeric recognized serial, full OCR text, Reverse |
 | Engraving+Compare | Actual inspection preset and full detected text; no sequence requirement |
+| PackagingBack+Compare | Independent back-of-box preset, full detected text and failure reason |
 
 Packaging has **no** separate Reverse control. Settings changes that invalidate
 pending engraving comparison results produce NG with the original preset and
@@ -349,7 +373,7 @@ intended local timezone and `RTC in local TZ: no`. Keep the BIOS RTC convention
 consistent with Ubuntu; do not set UTC RTC to local wall time. Do not advance
 the OS clock simply to satisfy an incorrect saved watermark.
 
-Close all five production applications and the launcher. From the repository
+Close all six production applications and the launcher. From the repository
 root, preview recovery using Ubuntu's synchronized network clock:
 
 ```sh
@@ -382,9 +406,9 @@ recovery may have inaccurate times. Calendar searches still use saved dates.
 
 Reopen the launcher after recovery to clear its old in-memory time watermark
 and load the updated notice. All future clock-regression checks stay enabled,
-including the checks in the five compiled Haskell apps; no app rebuild is needed.
+including the checks in the six compiled Haskell apps; no app rebuild is needed.
 
-For a consistent backup, close **all five apps and the launcher**, then copy the
+For a consistent backup, close **all six apps and the launcher**, then copy the
 whole production-logs directory (including clock.sqlite3) to backup storage.
 When taking live backups, use SQLite's backup API per file, retaining a clock
 backup at least as new as all backed-up events; do not copy open database files
@@ -411,7 +435,7 @@ production mode. Save the file, click **重新读取配置** in the launcher (or
 it), and close/relaunch the OCR clients. Running clients keep their launch-time
 mode. The inspector identifies debug mode, with no operator switch for it.
 
-In all five clients, debug mode shows **触发modbus** beside **保存参数**. One
+In all six clients, debug mode shows **触发modbus** beside **保存参数**. One
 accepted click submits one normal inspection of the current camera regions.
 Real camera capture, PaddleOCR when applicable, print guards, sequence checks,
 counters, and SQLite logging still run. It bypasses real Modbus initialization,
@@ -448,8 +472,8 @@ launcher/.venv/bin/python -m unittest discover -s launcher/tests -v
 
 Per-app CPU/GPU selection is JSON-only: add `"ocr_dispatch": "cpu"`, `"gpu"`
 or `"auto"` beside a program's `name` (outside `values`). Missing fields use
-CPU; new defaults use `auto` for Engraving+Compare and CPU for the four English
-apps. After upgrading, restart the launcher; after JSON edits, reload its
+CPU; new defaults use `gpu` for both preset-comparison stations and CPU for
+the four English apps. After upgrading, restart the launcher; after JSON edits, reload its
 configuration and relaunch the affected app. `auto` prefers a ready GPU and
 uses CPU when GPU is unavailable. A failed GPU request is never replayed.
 See [GPU dispatch and offline deployment](../docs/GPU_OCR_DEPLOYMENT.md).
@@ -471,23 +495,24 @@ headless OCR command stdout continues to contain only the recognized text.
 `dispatch` is the requested policy; the service journal shows the actual device.
 The Chinese app omits `use_angle_cls` because that option applies to English.
 
-`Engraving+Compare` also shows the measured Modbus trigger as a square wave in
+`Engraving+Compare` and `PackagingBack+Compare` show the measured Modbus trigger as a square wave in
 the ImGui result window. The chart preserves actual high-pulse and low-interval
 timing from successful reads; green/red markers show the OCR verdict associated
 with each trigger cycle. Only the newest configured number of cycles is kept
 in memory. Set `production_plot_capacity` in that app's
 program object in `~/.config/production-ocr-launcher/config.json`; valid values
 are 5–100 and the default is 10. This is JSON-only and is passed as
-`ENGRAVING_COMPARE_PLOT_CAPACITY`; no launcher inspector control is added.
+`ENGRAVING_COMPARE_PLOT_CAPACITY` or `PACKAGING_BACK_COMPARE_PLOT_CAPACITY`,
+respectively; no launcher inspector control is added.
 Edge timing reflects the client's successful read times and is bounded by the
 camera/Modbus polling cadence.
 
-The five Haskell clients use two GHC RTS capabilities by default. The launcher
+The six Haskell clients use two GHC RTS capabilities by default. The launcher
 starts them through `scripts/run-app.sh`, which explicitly sets `GHCRTS=-N2` and
 therefore ignores an inherited unlimited `GHCRTS` value. For a lower-power
 machine, set `OCR_RTS_CAPABILITIES=1` before launching; values other than `1` or
 `2` are rejected. This cap applies to Haskell scheduling and garbage collection.
-All five clients separately default OpenCV to one native thread before opening
+All six clients separately default OpenCV to one native thread before opening
 the camera. `OCR_OPENCV_THREADS=1..16` overrides that setting; `auto` restores
 OpenCV's machine-dependent default for diagnosis.
 

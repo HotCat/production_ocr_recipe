@@ -1,16 +1,17 @@
 #!/bin/sh
-# All five real Haskell/C++ modules; loopback TCP only, no camera/PLC operations.
+# All six real Haskell/C++ modules; loopback TCP only, no camera/PLC operations.
 set -eu
 repo_dir=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 test_dir=$(mktemp -d /tmp/ocr-debug-modbus.XXXXXX)
 trap 'rm -rf -- "$test_dir"' EXIT HUP INT TERM
-for application in 'Barcode+Sequence' 'Barcode+Sequence+Barcode' 'Barcode+Sequence+Engraving' 'Engraving+Sequence' 'Engraving+Compare'; do
+for application in 'Barcode+Sequence' 'Barcode+Sequence+Barcode' 'Barcode+Sequence+Engraving' 'Engraving+Sequence' 'Engraving+Compare' 'PackagingBack+Compare'; do
   case "$application" in
     Barcode+Sequence) variable_prefix=BARCODE_SEQUENCE ;;
     Barcode+Sequence+Barcode) variable_prefix=DOUBLE_BARCODE ;;
     Barcode+Sequence+Engraving) variable_prefix=BARCODE_ENGRAVING ;;
     Engraving+Sequence) variable_prefix=SEQUENCE ;;
     Engraving+Compare) variable_prefix=ENGRAVING_COMPARE ;;
+    PackagingBack+Compare) variable_prefix=PACKAGING_BACK_COMPARE ;;
   esac
   reader_option=
   case "$application" in Barcode*) reader_option=-DBARCODE_APP ;; esac

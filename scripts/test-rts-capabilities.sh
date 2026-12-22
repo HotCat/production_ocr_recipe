@@ -2,7 +2,7 @@
 # Test the actual installed binaries and launch path without GUI/camera/PLC/logs.
 set -eu
 repo_dir=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
-for application in 'Barcode+Sequence' 'Barcode+Sequence+Barcode' 'Barcode+Sequence+Engraving' 'Engraving+Sequence' 'Engraving+Compare'; do
+for application in 'Barcode+Sequence' 'Barcode+Sequence+Barcode' 'Barcode+Sequence+Engraving' 'Engraving+Sequence' 'Engraving+Compare' 'PackagingBack+Compare'; do
   output=$(env -u OCR_OPENCV_THREADS -u LP_NUM_THREADS GHCRTS=-N OCR_RTS_CAPABILITIES=2 \
     "$repo_dir/scripts/run-app.sh" "$application" --runtime-info 2>&1)
   echo "$output" | grep -F 'Haskell capabilities=2; OpenCV threads=1' >/dev/null

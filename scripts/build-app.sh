@@ -13,7 +13,7 @@ if [ -r "$opencv_library_dir/libopencv_core.so.4.2" ]; then
   set -- "--ghc-options=-optl-Wl,-rpath,$opencv_library_dir" "$@"
 fi
 case "$application" in
-  Barcode+Sequence|Barcode+Sequence+Barcode|Barcode+Sequence+Engraving|Engraving+Sequence|Engraving+Compare) ;;
+  Barcode+Sequence|Barcode+Sequence+Barcode|Barcode+Sequence+Engraving|Engraving+Sequence|Engraving+Compare|PackagingBack+Compare) ;;
   *) echo "Unknown application: $application" >&2; exit 2 ;;
 esac
 cd "$repo_dir/apps/$application"

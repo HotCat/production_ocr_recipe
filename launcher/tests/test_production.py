@@ -133,7 +133,7 @@ class HaskellWriterTests(unittest.TestCase):
     def run_probe(self, app, *args):
         return subprocess.run([self.probe,app,*args],env=self.environment,capture_output=True,text=True)
 
-    def test_five_app_writes_lossless_text_timestamps_and_shared_clock(self):
+    def test_all_app_writes_lossless_text_timestamps_and_shared_clock(self):
         for app in APPLICATIONS:
             result=self.run_probe(app)
             self.assertEqual(result.returncode,0,result.stderr)
@@ -157,6 +157,20 @@ class HaskellWriterTests(unittest.TestCase):
                     self.assertEqual(datetime.fromisoformat(row['timestamp_local']).date().isoformat(),row['local_date'])
             state=ClockGuard(self.root).check()
             self.assertEqual(state['last_production_us'],rows[-1]['occurred_at_us'])
+
+    def test_comparison_stations_write_concurrently_to_independent_databases(self):
+        apps = ('Engraving+Compare', 'PackagingBack+Compare')
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            results = list(pool.map(self.run_probe, apps * 3))
+        self.assertTrue(all(r.returncode == 0 for r in results), [r.stderr for r in results])
+        for app in apps:
+            history = ProductionHistory(app, self.root)
+            with history.connect() as db:
+                rows = db.execute('SELECT app,result FROM production_events').fetchall()
+            self.assertEqual(len(rows), 6)
+            self.assertEqual({r['app'] for r in rows}, {app})
+            self.assertEqual([r['result'] for r in rows].count('OK'), 3)
+            self.assertEqual([r['result'] for r in rows].count('NG'), 3)
 
     def test_debug_rows_marked_and_existing_database_migrates_losslessly(self):
         app = APPLICATIONS[0]
