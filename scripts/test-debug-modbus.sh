@@ -5,6 +5,8 @@ repo_dir=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 test_dir=$(mktemp -d /tmp/ocr-debug-modbus.XXXXXX)
 trap 'rm -rf -- "$test_dir"' EXIT HUP INT TERM
 for application in 'Barcode+Sequence' 'Barcode+Sequence+Barcode' 'Barcode+Sequence+Engraving' 'Engraving+Sequence' 'Engraving+Compare' 'PackagingBack+Compare'; do
+  # An optional application argument runs only that station's wire-protocol test.
+  if [ "$#" -gt 0 ] && [ "$application" != "$1" ]; then continue; fi
   case "$application" in
     Barcode+Sequence) variable_prefix=BARCODE_SEQUENCE ;;
     Barcode+Sequence+Barcode) variable_prefix=DOUBLE_BARCODE ;;
@@ -15,6 +17,7 @@ for application in 'Barcode+Sequence' 'Barcode+Sequence+Barcode' 'Barcode+Sequen
   esac
   reader_option=
   case "$application" in Barcode*) reader_option=-DBARCODE_APP ;; esac
+  case "$application" in Engraving+Compare|PackagingBack+Compare) reader_option=-DCOMPARISON_APP ;; esac
   cd "$repo_dir/apps/$application"
   export STACK_YAML="$PWD/stack.yaml"
   if [ -f stack.local.yaml ]; then export STACK_YAML="$PWD/stack.local.yaml"; fi

@@ -364,7 +364,7 @@ drawProductionWaveform runtime = bracket_ (begin3 "生产结果趋势") end $ do
   text $ T.pack ("最近 " ++ show count ++ "/" ++ show capacity ++
     " 个PLC触发周期    已判定 OK " ++ show okCount ++ " / NG " ++ show ngCount ++
     "    青色=高电平，灰色=低电平；绿/红标记=OK/NG")
-  text "寄存器0=77：HIGH    寄存器0≠77：LOW"
+  text "寄存器10=77：HIGH    寄存器10≠77：LOW"
   ImVec2 originX originY <- getCursorScreenPos
   let left = originX + 46
       top = originY + 8

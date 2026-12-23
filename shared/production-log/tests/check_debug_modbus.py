@@ -8,6 +8,10 @@ import sys
 from concurrent.futures import ThreadPoolExecutor
 
 probe, prefix = sys.argv[1:]
+trigger_register, ok_register, ng_register = (10, 14, 12) if prefix == 'PACKAGING_BACK_COMPARE' else (0, 4, 2)
+read_request = struct.pack('>BHH', 3, trigger_register, 1)
+ok_request = struct.pack('>BHH', 6, ok_register, 99)
+ng_request = struct.pack('>BHH', 6, ng_register, 88)
 def receive(connection, count):
     data = b''
     while len(data) < count:
@@ -28,12 +32,15 @@ for debug in ['1', '0']:
         def serve():
             with listener.accept()[0] as connection:
                 connection.settimeout(5)
-                for expected, value in [(bytes([3,0,0,0,1]),77),
-                                        (bytes([3,0,0,0,1]),'exception'),
-                                        (bytes([6,0,4,0,99]),None),
-                                        (bytes([6,0,2,0,88]),'exception'),
-                                        (bytes([3,0,0,0,1]),0),
-                                        (bytes([3,0,0,0,1]),'exception')]:
+                samples = [(read_request, 77), (read_request, 'exception'),
+                           (read_request, 0), (read_request, 'exception')] if prefix in {
+                               'ENGRAVING_COMPARE', 'PACKAGING_BACK_COMPARE'} else []
+                for expected, value in samples + [(read_request,77),
+                                        (read_request,'exception'),
+                                        (ok_request,None),
+                                        (ng_request,'exception'),
+                                        (read_request,0),
+                                        (read_request,'exception')]:
                     header = receive(connection, 7)
                     length = struct.unpack('>H',header[4:6])[0]
                     payload = receive(connection, length-1)
@@ -52,8 +59,8 @@ for debug in ['1', '0']:
             if future:
                 future.result(timeout=10)
                 if prefix in {'BARCODE_SEQUENCE', 'ENGRAVING_COMPARE', 'PACKAGING_BACK_COMPARE'}:
-                    assert '[Modbus] OK output acknowledged: holding register 4 = 99' in result.stderr, (result.stdout, result.stderr)
-                    assert '[Modbus] ERROR writing NG output: holding register 2 = 88' in result.stderr, (result.stdout, result.stderr)
+                    assert f'[Modbus] OK output acknowledged: holding register {ok_register} = 99' in result.stderr, (result.stdout, result.stderr)
+                    assert f'[Modbus] ERROR writing NG output: holding register {ng_register} = 88' in result.stderr, (result.stdout, result.stderr)
                     assert 'result=2' in result.stderr, (result.stdout, result.stderr)
                     assert '2 Illegal Address' in result.stderr, (result.stdout, result.stderr)
             else:

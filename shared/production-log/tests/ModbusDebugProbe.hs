@@ -20,6 +20,13 @@ main = do
   B.modbusInit
   if not D.debugMode then do
     D.requestDebugTrigger >>= check "production must reject simulated requests" . not
+#ifdef COMPARISON_APP
+    -- The GUI uses the measured waveform reader, not the legacy string reader.
+    B.modbusTriggerSample >>= check "measured trigger HIGH" . (== Just True)
+    B.modbusTriggerSample >>= check "failed sample remains unknown" . (== Nothing)
+    B.modbusTriggerSample >>= check "measured trigger LOW" . (== Just False)
+    B.modbusTriggerSample >>= check "failed low sample remains unknown" . (== Nothing)
+#endif
     readTrigger >>= check "real trigger register 77"
     readTrigger >>= check "failed trigger read preserves high level"
     B.modbusOk

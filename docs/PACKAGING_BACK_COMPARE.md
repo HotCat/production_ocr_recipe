@@ -61,21 +61,47 @@ original station's directories. Optional per-station settings include
 `production_plot_capacity` (5–100, default 10), which the launcher passes as
 `PACKAGING_BACK_COMPARE_PLOT_CAPACITY`.
 
-## Unchanged PLC protocol
+## PLC protocol
 
 The new station has independent `PACKAGING_BACK_COMPARE_MODBUS_HOST`,
 `PACKAGING_BACK_COMPARE_MODBUS_PORT` and `PACKAGING_BACK_COMPARE_MODBUS_SLAVE`
 settings. Defaults remain `192.168.0.68:4998`, slave `3`.
 
-- Read holding register `0`: value `77` is HIGH and starts an inspection on a rising edge.
-- OK: write holding register `4` = `99`.
-- NG: write holding register `2` = `88`.
+- Read holding register `10`: value `77` is HIGH and starts an inspection on a rising edge.
+- OK: write holding register `14` = `99`.
+- NG: write holding register `12` = `88`.
+
+These are the zero-based addresses sent on the Modbus wire. Both the production
+waveform sampler and the compatibility trigger reader use register `10`. The
+original `Engraving+Compare` station retains registers `0`, `4` and `2`.
 
 Configure the endpoint for this inspection station according to the machine's
 PLC program. A held trigger produces one cycle and must go LOW before a new
 cycle. Evaluation does not write verdict outputs or production rows. The
 production watchdog returns NG on an OCR timeout; late replies cannot replace
 the next cycle's verdict.
+
+### Read-only register diagnostic
+
+The following probe uses the same C++ Modbus library as the applications. It
+only sends function 03 (holding-register reads); it never writes an OK/NG or
+clears a PLC register. Addresses are zero-based wire offsets, so register `10`
+means decimal 10 (`0x000A`), not reference notation `40010`.
+
+```sh
+# Hardware-free tests: register 10/0 = 77, wrong values and illegal addresses.
+scripts/poll-modbus-trigger.sh --self-test
+# HOST PORT SLAVE REGISTER EXPECTED SAMPLES INTERVAL_MS
+scripts/poll-modbus-trigger.sh 192.168.0.68 4998 3 10 77 20 500
+```
+
+Use this station's actual endpoint and slave ID. The probe prints timestamped
+values and a summary, with exit 0 if it observes the expected value without read
+errors, 1 if all reads succeed but none matches, 2 for argument/communication/PLC
+errors, and 124 if the 45-second process limit expires. A successful local
+test demonstrates that the client can read 77 from register 10; only a live
+PLC test while its program sets that register can confirm the physical trigger.
+This diagnostic does not change the application's configured register mapping.
 
 ## Validation
 

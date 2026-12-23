@@ -204,7 +204,7 @@ warnWaitingForTriggerResetAt runtime now = do
   case (since, pending) of
     (Just started, Nothing) | not warned && now >= started && now - started >= 2000000000 -> do
       writeIORef (comparisonTriggerWaitWarned runtime) True
-      hPutStrLn stderr "[EngravingCompare] WARNING: PLC trigger is still HIGH with no production OCR pending; waiting for a successful LOW read before the next inspection. Check PLC register 0 reset timing and Modbus read errors. No additional verdict was generated."
+      hPutStrLn stderr "[EngravingCompare] WARNING: PLC trigger is still HIGH with no production OCR pending; waiting for a successful LOW read before the next inspection. Check PLC register 10 reset timing and Modbus read errors. No additional verdict was generated."
       pure True
     _ -> pure False
 

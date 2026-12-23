@@ -77,11 +77,11 @@ modbusOk = if PD.debugMode then do
   PD.finishDebugTrigger
  else do
  [C.block| void {
-   const int result = mb->modbus_write_register(4, 99);
+   const int result = mb->modbus_write_register(14, 99);
    if (result == 0 && !mb->err)
-     std::cerr << "[Modbus] OK output acknowledged: holding register 4 = 99\n";
+     std::cerr << "[Modbus] OK output acknowledged: holding register 14 = 99\n";
    else
-     std::cerr << "[Modbus] ERROR writing OK output: holding register 4 = 99; result="
+     std::cerr << "[Modbus] ERROR writing OK output: holding register 14 = 99; result="
                << result << "; " << mb->error_msg << "\n";
  }|]
 
@@ -92,11 +92,11 @@ modbusNg = if PD.debugMode then do
   PD.finishDebugTrigger
  else do
  [C.block| void {
-   const int result = mb->modbus_write_register(2, 88);
+   const int result = mb->modbus_write_register(12, 88);
    if (result == 0 && !mb->err)
-     std::cerr << "[Modbus] NG output acknowledged: holding register 2 = 88\n";
+     std::cerr << "[Modbus] NG output acknowledged: holding register 12 = 88\n";
    else
-     std::cerr << "[Modbus] ERROR writing NG output: holding register 2 = 88; result="
+     std::cerr << "[Modbus] ERROR writing NG output: holding register 12 = 88; result="
                << result << "; " << mb->error_msg << "\n";
  }|]
 
@@ -114,7 +114,7 @@ modbusTrigger = if PD.debugMode then do
     // communications recover while the same product is still presented.
     static bool lastSuccessfulTrigger = false;
     static bool readFailed = false;
-    const int status = mb->modbus_read_holding_registers(0, 1, read_holding_regs);
+    const int status = mb->modbus_read_holding_registers(10, 1, read_holding_regs);
     if (status == 0) {
       if (readFailed) std::cerr << "[Modbus] trigger read recovered\n";
       readFailed = false;
@@ -138,7 +138,7 @@ modbusTriggerSample = if PD.debugMode then Just <$> PD.consumeDebugTrigger else 
     uint16_t registers[1] = {0};
     static bool lastSuccessfulTrigger = false;
     static bool readFailed = false;
-    const int status = mb->modbus_read_holding_registers(0, 1, registers);
+    const int status = mb->modbus_read_holding_registers(10, 1, registers);
     if (status != 0) {
       if (!readFailed) std::cerr << "[Modbus] ERROR reading trigger; waveform retains last measured level; result="
                                << status << "; " << mb->error_msg << "\n";
