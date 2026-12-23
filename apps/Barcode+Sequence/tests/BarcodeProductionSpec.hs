@@ -26,13 +26,28 @@ main = do
       preset = "客服电话：96008"
       decide enabled = decideCombinedProduction False enabled 1 expected
   runtime <- newBarcodeProductionRuntime
+  previewCalls <- newIORef (0 :: Int)
+  let preview = modifyIORef' previewCalls (+1) >> pure "AB-0012"
+  forM_ [1..120] $ \_ -> do
+    selection <- decodeBarcodeSelection runtime preview
+    assert "idle production frame has no live barcode" (selection == Nothing)
+  assert "ordinary frames never invoke the preview decoder" . (== 0) =<< readIORef previewCalls
+  writeIORef (barcodeRangeSelectionOpen runtime) True
+  forM_ [1..5] $ \_ -> do
+    selection <- decodeBarcodeSelection runtime preview
+    assert "open range session receives the current barcode each frame" (selection == Just "AB-0012")
+  assert "range selection continuously decodes" . (== 5) =<< readIORef previewCalls
+  assert "missing selection barcode clears the displayed selection" . (== Nothing) =<<
+    decodeBarcodeSelection runtime (pure "ng")
+  writeIORef (barcodeRangeSelectionOpen runtime) False
+  _ <- decodeBarcodeSelection runtime (fail "closed selection must never decode")
   calls <- newIORef (0 :: Int)
   let trigger enabled recognize = do
         requested <- PD.requestDebugTrigger
         assert "debug trigger accepted" requested
         pulse <- PD.consumeDebugTrigger
         assert "simulated Modbus trigger reaches production" pulse
-        queued <- queueProductionInspection runtime True pulse "AB-0012" False enabled 1 preset
+        queued <- queueProductionInspection runtime True pulse False enabled 1 preset
           (pure barcode) (modifyIORef' calls (+1) >> recognize)
         assert "one combined inspection queued" queued
       finish = PD.finishDebugTrigger >> PD.consumeDebugTrigger >> pure ()
@@ -43,7 +58,7 @@ main = do
   within (takeMVar packageStarted)
   early <- pollProductionInspection runtime
   assert "barcode cannot publish OK before packaging completes" (early == Nothing)
-  rejectedBusy <- queueProductionInspection runtime True True "AB-0012" False True 1 preset
+  rejectedBusy <- queueProductionInspection runtime True True False True 1 preset
     (pure barcode) (pure preset)
   assert "busy cycle cannot be replaced by a second trigger" (not rejectedBusy)
   putMVar releasePackage ()
@@ -106,18 +121,65 @@ main = do
 
   -- Real PLC latching shares the exact same queue as simulated pulses.
   latch <- newBarcodeProductionRuntime
-  accepted <- queueProductionInspection latch False True "AB-0012" False True 1 preset (pure barcode) (pure preset)
+  accepted <- queueProductionInspection latch False True False True 1 preset (pure barcode) (pure preset)
   assert "real PLC trigger accepted" accepted
   _ <- waitResult latch
-  repeated <- queueProductionInspection latch False True "AB-0012" False True 1 preset (pure barcode) (pure preset)
+  repeated <- queueProductionInspection latch False True False True 1 preset (pure barcode) (pure preset)
   assert "held PLC register cannot repeat OCR" (not repeated)
-  dropout <- queueProductionInspection latch False True "ng" False True 1 preset (pure barcode) (pure preset)
-  changed <- queueProductionInspection latch False True "AB-0013" False True 1 preset (pure barcode) (pure preset)
-  assert "decode dropout while trigger stays high cannot rearm" (not dropout)
-  assert "changed label while trigger stays high cannot queue second verdict" (not changed)
-  _ <- queueProductionInspection latch False False "AB-0012" False True 1 preset (pure barcode) (pure preset)
-  rearmed <- queueProductionInspection latch False True "AB-0012" False True 1 preset (pure barcode) (pure preset)
+  repeatedAgain <- queueProductionInspection latch False True False True 1 preset
+    (fail "held trigger must never decode another frame") (fail "held trigger must not repeat OCR")
+  assert "held trigger never inspects another camera frame" (not repeatedAgain)
+  _ <- queueProductionInspection latch False False False True 1 preset (pure barcode) (pure preset)
+  rearmed <- queueProductionInspection latch False True False True 1 preset (pure barcode) (pure preset)
   assert "release rearms identical-label PLC inspection" rearmed
   _ <- waitResult latch
+
+  -- No pre-decode is required to accept a trigger. A bad captured image still
+  -- completes exactly once and remains latched instead of retrying future frames.
+  triggeredCalls <- newIORef (0 :: Int)
+  forM_ [pure (validateBarcode False "ng" (Right "")),
+         pure (validateBarcode False "" (Right "")),
+         ioError (userError "条码识别区域无效"),
+         ioError (userError "decoder failed")] $ \scan -> do
+    noPreview <- newBarcodeProductionRuntime
+    let inspect = modifyIORef' triggeredCalls (+1) >> scan
+    before <- readIORef triggeredCalls
+    forM_ [1..20] $ \_ -> do
+      idle <- queueProductionInspection noPreview False False False False 1 preset inspect (pure "")
+      assert "no PLC trigger means no inspection" (not idle)
+    assert "idle polling does not decode" . (== before) =<< readIORef triggeredCalls
+    queued <- queueProductionInspection noPreview False True False False 1 preset inspect (pure "")
+    assert "PLC triggers without any preview barcode" queued
+    failed <- waitResult noPreview
+    assert "invalid captured barcode completes as NG" $ case decide False failed of
+      ProductionRejected _ -> True
+      _ -> False
+    assert "one trigger performs exactly one decode" . (== before + 1) =<< readIORef triggeredCalls
+    forM_ [1..20] $ \_ -> do
+      again <- queueProductionInspection noPreview False True False False 1 preset inspect (pure "")
+      assert "NG remains latched while PLC stays high" (not again)
+    assert "NG does not retry on later frames" . (== before + 1) =<< readIORef triggeredCalls
+    _ <- queueProductionInspection noPreview False False False False 1 preset inspect (pure "")
+    retry <- queueProductionInspection noPreview False True False False 1 preset inspect (pure "")
+    assert "next PLC cycle may inspect again after NG" retry
+    _ <- waitResult noPreview
+    assert "next cycle adds only one decode" . (== before + 2) =<< readIORef triggeredCalls
+
+  -- A low sample must rearm even when the current OCR is still pending.
+  busyLatch <- newBarcodeProductionRuntime
+  started <- newEmptyMVar
+  release <- newEmptyMVar
+  _ <- queueProductionInspection busyLatch False True False False 1 preset
+    (putMVar started () >> takeMVar release >> pure barcode) (pure "")
+  within (takeMVar started)
+  _ <- productionTriggerReady busyLatch False False
+  busyReady <- productionTriggerReady busyLatch False True
+  assert "pending worker cannot be replaced after trigger release" (not busyReady)
+  putMVar release ()
+  _ <- waitResult busyLatch
+  next <- queueProductionInspection busyLatch False True False False 1 preset (pure barcode) (pure "")
+  assert "low sample during pending job rearms next cycle" next
+  _ <- waitResult busyLatch
   putStrLn "PASS: simulated Modbus schedules both checks; combined verdict waits for packaging and rejects mismatch/errors"
   putStrLn "PASS: disabled OCR skipped; current product owns its settings/result; busy, repeated and held triggers are safe"
+  putStrLn "PASS: only range-selection frames live-decode; PLC alone schedules one inspection, including missing/invalid barcodes"

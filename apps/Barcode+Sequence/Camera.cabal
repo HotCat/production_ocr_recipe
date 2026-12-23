@@ -26,6 +26,7 @@ executable Camera
     TextRecog
     Barcode
     BarcodeGuard
+    BarcodeImage
     BarcodeProduction
 
   cc-options: -Wall -std=c++11

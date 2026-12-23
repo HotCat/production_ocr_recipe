@@ -1,4 +1,5 @@
 #include "Camera.hpp"
+#include "FrameSpeed.hpp"
 
 CameraM::~CameraM(){
   CameraUnInit(m_hCamera);
@@ -15,7 +16,7 @@ CameraM::CameraM(char* camera_id){
   CameraSdkInit(1);
   int i = CameraEnumerateDeviceEx();
   int status;
-  tSdkCameraCapbility tCapability;
+  tSdkCameraCapbility tCapability = {};
   std::cout << "Camera count:" << i << std::endl;
   CV_Assert(i > 0);
   status = CameraInitEx2(camera_id, &m_hCamera);
@@ -34,7 +35,11 @@ CameraM::CameraM(char* camera_id){
 
   m_timeout = 200;
   m_ngMat = cv::imread("/home/hotcat/Downloads/new3dvision/controller/ngmat.png", cv::IMREAD_UNCHANGED);
-  CameraGetCapability(m_hCamera,&tCapability);
+  status = CameraGetCapability(m_hCamera,&tCapability);
+  if (status != CAMERA_STATUS_SUCCESS) {
+    CameraUnInit(m_hCamera);
+    CV_Error(cv::Error::StsError, "MindVision CameraGetCapability failed: " + std::to_string(status));
+  }
 
   if(m_monochrome) {
     CameraSetIspOutFormat(m_hCamera,CAMERA_MEDIA_TYPE_MONO8);
@@ -42,7 +47,9 @@ CameraM::CameraM(char* camera_id){
     CameraSetIspOutFormat(m_hCamera,CAMERA_MEDIA_TYPE_RGB8);
   }
 
-  // CameraSetFrameSpeed(m_hCamera, 1);
+  if (camid == "MV-SUA131GC#0") {
+    mindvision::setHighestFrameSpeed(m_hCamera, tCapability, std::cout);
+  }
 
   m_pBuffer = (unsigned char*)malloc(tCapability.sResolutionRange.iHeightMax*tCapability.sResolutionRange.iWidthMax*3);
 }

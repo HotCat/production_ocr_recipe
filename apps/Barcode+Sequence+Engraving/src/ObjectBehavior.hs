@@ -113,7 +113,7 @@ combineAll g barcodeRuntime = proc oi -> do
   g <- barcodeOCR barcodeRuntime -< oi
   h <- opencvCanny -< oi
   i <- serialNumOCR barcodeRuntime -< oi
-  j <- overLord g -< oi
+  j <- overLord g barcodeRuntime -< oi
   k <- motionSense -< oi
   returnA -< (a, b, c, d, e, f, g, h, i, j, k)
 
@@ -140,13 +140,13 @@ holdAfter' sg d name = proc oi -> do
   returnA -< ((sg == (Running 2)) , oe')
 
 
-selectRange :: SF GameInput (IORef CtrlRef -> FontSet Font -> IO ())
-selectRange = myAux Init
+selectRange :: BarcodeEngravingProductionRuntime -> SF GameInput (IORef CtrlRef -> FontSet Font -> IO ())
+selectRange runtime = myAux Init
   where
-    myAux sg = switch (selectRange' sg) myAux
+    myAux sg = switch (selectRange' runtime sg) myAux
 
-selectRange' :: Stage -> SF GameInput (IORef CtrlRef -> FontSet Font -> IO (), Event Stage)
-selectRange' sg = proc oi -> do
+selectRange' :: BarcodeEngravingProductionRuntime -> Stage -> SF GameInput (IORef CtrlRef -> FontSet Font -> IO (), Event Stage)
+selectRange' runtime sg = proc oi -> do
   let (Just (PinItem1 b10)) = Map.lookup "production-ok-hold" (giCtrl oi)
       (Just (PinItem1 b11)) = Map.lookup "serial-number-range-select-active" (giCtrl oi)
       (Just (CompItem1 seq)) = Map.lookup "serial-number-sequence-marker" (giCtrl oi)
@@ -164,6 +164,7 @@ selectRange' sg = proc oi -> do
 
   oe' <- iPre noEvent -< oe
   returnA -< (\ctrlMaps fontSet -> do
+                 writeIORef (barcodeRangeSelectionOpen runtime) (sg == Running 2)
                  ctrlMaps' <- get ctrlMaps
                  let (Just (PinHub1 item)) = Map.lookup "serial-number-range-select-active" ctrlMaps'
                      (Just (CombHub1 ok)) = Map.lookup "production-ok-count" ctrlMaps'
@@ -420,13 +421,13 @@ showConsole' sg = proc oi -> do
               ), oe')
 
 
-overLord :: RandomGen g => g -> SF GameInput RegulSF
-overLord g = myAux Init
+overLord :: RandomGen g => g -> BarcodeEngravingProductionRuntime -> SF GameInput RegulSF
+overLord g runtime = myAux Init
   where
-    myAux sg = switch (overLord' g sg) myAux
+    myAux sg = switch (overLord' g runtime sg) myAux
 
-overLord' :: RandomGen g => g -> Stage -> SF GameInput (RegulSF, Event Stage)
-overLord' g sg = proc oi -> do
+overLord' :: RandomGen g => g -> BarcodeEngravingProductionRuntime -> Stage -> SF GameInput (RegulSF, Event Stage)
+overLord' g runtime sg = proc oi -> do
   let (Just (OcrItem1 os)) = Map.lookup "batchocr-state-variable" (giCtrl oi)
       (Just (TrigItem1 b10)) = Map.lookup "serial-number-ocr-trigger" (giCtrl oi)
       (Just (PinItem1 b11)) = Map.lookup "opencv-canny-enable" (giCtrl oi)
@@ -444,7 +445,7 @@ overLord' g sg = proc oi -> do
   oe' <- iPre noEvent -< oe
   okcls <- holdAfter 3.0 "production-ok-hold" >>> edge -< oi
 
-  selM <- selectRange -< oi
+  selM <- selectRange runtime -< oi
   blinkM <- bounceR -< oi
 
   returnA -< ((\env ctrlMaps fontSet->do
@@ -969,11 +970,12 @@ barcodeOCR' runtime sg = proc oi -> do
                   when testPackaging $ do
                     when (isNothing marker) $ atomically $ writeTChan collect "[检测] 请先设置条码起始号及顺号区域，再点击检测一次\n"
                     when manualBusy $ atomically $ writeTChan collect "[忙] 上一次生产检测尚未完成，请等待结果后重试\n"
-                  case r of
-                    Left _ -> tr $=! Nothing
-                    Right image -> do
-                      value <- decodeBarcode image
-                      tr $=! (if value == "ng" then Nothing else Just value)
+                  -- Continuous decoding is only for the range-selection UI.
+                  -- Production decodes its snapshot after the Modbus claim.
+                  selectionBarcode <- decodeBarcodeSelection runtime $ case r of
+                    Left _ -> pure "ng"
+                    Right image -> decodeBarcode image
+                  tr $=! selectionBarcode
                   let productionTriggered = manualProduction || triggered
                   triggerClaimed <- claimProductionTrigger runtime productionTriggered
                   when triggerClaimed $ do
@@ -984,8 +986,8 @@ barcodeOCR' runtime sg = proc oi -> do
                         PD.finishDebugTrigger
                         atomically $ writeTChan collect_batch "[检测] 请先设置条码起始号及顺号区域，再触发检测\n"
                       Just selected -> do
-                        -- Keep the per-frame barcode decode above for range
-                        -- setup. Only this PLC claim starts the verdict work.
+                        -- Only this PLC claim starts the barcode/sequence and
+                        -- engraving verdict work on the captured images.
                         reversed <- get enable
                         bank <- get bankSetting
                         revision <- PK.packagingSettingsRevision packagingRuntime

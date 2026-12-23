@@ -29,6 +29,22 @@ main = do
       preset = "客服电话：96008"
       decide enabled = decideCombinedProduction False False enabled 1 expected
   runtime <- newDualBarcodeProductionRuntime
+  previewCalls <- newIORef (0 :: Int)
+  let preview = modifyIORef' previewCalls (+1) >> pure "AB-0012"
+  forM_ [1..120] $ \_ -> do
+    decoded <- decodeBarcodeSelection runtime preview
+    assert "idle frames have no preview barcode" (decoded == Nothing)
+  assert "idle production never calls the product decoder" . (== 0) =<< readIORef previewCalls
+  writeIORef (barcodeRangeSelectionOpen runtime) True
+  forM_ [1..5] $ \_ -> do
+    decoded <- decodeBarcodeSelection runtime preview
+    assert "range-selection session receives each frame's product barcode" (decoded == Just "AB-0012")
+  assert "range selection decodes continuously" . (== 5) =<< readIORef previewCalls
+  forM_ ["ng", ""] $ \missing ->
+    assert "missing selection barcode clears the preview" . (== Nothing) =<<
+      decodeBarcodeSelection runtime (pure missing)
+  writeIORef (barcodeRangeSelectionOpen runtime) False
+  _ <- decodeBarcodeSelection runtime (fail "closed selection must not decode")
   calls <- newIORef (0 :: Int)
   let trigger enabled recognize = do
         requested <- PD.requestDebugTrigger
@@ -167,5 +183,44 @@ main = do
   queuedAgain <- queueProductionInspection latch False False True 1 preset (pure barcode) (pure preset)
   assert "re-armed trigger can schedule its verdict" queuedAgain
   _ <- waitResult latch
+  -- Neither region is inspected until a PLC trigger is claimed. Each trigger
+  -- inspects the current pair once, even when one barcode is missing or invalid.
+  let missing = validateBarcode False "ng" (Right "")
+      invalidRegion = BarcodeResult False BarcodeReadError "" "" "条码区域无效"
+      cases = [(missing, product), (product, missing), (missing, missing),
+               (invalidRegion, product), (product, invalidRegion)]
+  forM_ cases $ \(productResult, packageResult) -> do
+    failedRuntime <- newDualBarcodeProductionRuntime
+    regionCalls <- newIORef ([] :: [String])
+    let inspectRegion _ (name, result) = do
+          modifyIORef' regionCalls (++ [name])
+          pure result
+        inspectPair = inspectBarcodeRegionsWith inspectRegion False False
+          (Right ("product", productResult)) (Right ("packaging", packageResult))
+        trigger level = do
+          claimed <- claimProductionTrigger failedRuntime level
+          when claimed $ do
+            queued <- queueProductionInspection failedRuntime False False False 1 preset inspectPair
+              (fail "disabled packaging text must not run")
+            assert "trigger queues current pair without preview labels" queued
+          pure claimed
+    forM_ [1..20] $ \_ -> trigger False >>= assert "idle PLC never queues pair inspection" . not
+    assert "neither barcode decoder runs during idle polling" . null =<< readIORef regionCalls
+    assert "PLC accepts current failed pair without pre-decoding" =<< trigger True
+    failed <- waitResult failedRuntime
+    assert "missing or invalid barcode in either region produces NG" $ case decide False failed of
+      ProductionRejected _ -> True
+      _ -> False
+    assert "one trigger inspects both regions once" . (== ["product","packaging"]) =<< readIORef regionCalls
+    assert "failed pair completion delivered once" . (== Nothing) =<< pollProductionInspection failedRuntime
+    forM_ [1..20] $ \_ -> trigger True >>= assert "held trigger after NG never retries later frames" . not
+    assert "held trigger adds no region inspections" . (== ["product","packaging"]) =<< readIORef regionCalls
+    _ <- trigger False
+    assert "confirmed low rearms next failed-pair inspection" =<< trigger True
+    _ <- waitResult failedRuntime
+    assert "next PLC cycle inspects both regions exactly once again" .
+      (== ["product","packaging","product","packaging"]) =<< readIORef regionCalls
+
   putStrLn "PASS: simulated Modbus schedules both barcodes and packaging text; combined verdict waits for packaging and rejects mismatch/errors"
   putStrLn "PASS: disabled OCR skipped; current product owns its settings/result; busy, repeated and held triggers are safe"
+  putStrLn "PASS: range-selection-only live decode; PLC inspects both regions once, including missing/invalid barcodes, with no held-trigger retries"

@@ -33,6 +33,22 @@ main = do
       primary = pure (pure ("prefix " ++ code))
       decide enabled = productionFailure (Just settings) enabled 1
   runtime <- newBarcodeEngravingProductionRuntime
+  previewCalls <- newIORef (0 :: Int)
+  let preview = modifyIORef' previewCalls (+1) >> pure code
+  forM_ [1..120] $ \_ -> do
+    decoded <- decodeBarcodeSelection runtime preview
+    assert "ordinary production frames have no preview barcode" (decoded == Nothing)
+  assert "idle production frames never call the decoder" . (== 0) =<< readIORef previewCalls
+  writeIORef (barcodeRangeSelectionOpen runtime) True
+  forM_ [1..5] $ \_ -> do
+    decoded <- decodeBarcodeSelection runtime preview
+    assert "open range-selection session receives each frame's barcode" (decoded == Just code)
+  assert "range selection decodes continuously" . (== 5) =<< readIORef previewCalls
+  forM_ ["ng", ""] $ \missing ->
+    assert "missing selection barcode clears the preview" . (== Nothing) =<<
+      decodeBarcodeSelection runtime (pure missing)
+  writeIORef (barcodeRangeSelectionOpen runtime) False
+  _ <- decodeBarcodeSelection runtime (fail "closed range session must not decode")
   let doneDebug = do
         PD.finishDebugTrigger
         level <- PD.consumeDebugTrigger
@@ -181,6 +197,39 @@ main = do
   assert "confirmed PLC low rearms next inspection" =<< claimProductionTrigger latch True
   assert "rearmed PLC trigger queues regardless of per-frame label" =<< queueProductionInspection latch settings False 1 preset (pure barcode) (fail "disabled")
   _ <- finish latch 41 primary
+
+  -- Failed triggered frames complete once as NG; a held trigger must not run
+  -- the barcode decoder on later frames or start engraving after a barcode NG.
+  triggeredCalls <- newIORef (0 :: Int)
+  forM_ [pure (validateBarcode False "ng" (Right "")),
+         pure (validateBarcode False "" (Right "")),
+         ioError (userError "条码识别区域无效"),
+         ioError (userError "decoder failed")] $ \scan -> do
+    failedRuntime <- newBarcodeEngravingProductionRuntime
+    let inspectCode = modifyIORef' triggeredCalls (+1) >> scan
+        trigger level = do
+          claimed <- claimProductionTrigger failedRuntime level
+          when claimed $ do
+            queued <- queueProductionInspection failedRuntime settings False 1 preset inspectCode
+              (fail "disabled package OCR must not run")
+            assert "PLC claim queues inspection without a preview label" queued
+          pure claimed
+    before <- readIORef triggeredCalls
+    forM_ [1..20] $ \_ -> trigger False >>= assert "idle PLC never queues barcode work" . not
+    assert "idle polling does not decode" . (== before) =<< readIORef triggeredCalls
+    assert "PLC high accepts failed image without a pre-decode" =<< trigger True
+    failed <- finish failedRuntime 42 (fail "barcode NG must skip engraving")
+    assert "failed triggered barcode produces NG" (maybe False (const True) (decide False failed))
+    assert "one trigger performs one barcode inspection" . (== before + 1) =<< readIORef triggeredCalls
+    assert "failed inspection completes only once" . (== Nothing) =<<
+      stepProductionInspection failedRuntime 43 (fail "no engraving after completion")
+    forM_ [1..20] $ \_ -> trigger True >>= assert "held PLC after NG never retries decode" . not
+    assert "held trigger adds no decoder calls" . (== before + 1) =<< readIORef triggeredCalls
+    _ <- trigger False
+    assert "PLC low rearms another failed-frame inspection" =<< trigger True
+    _ <- finish failedRuntime 44 (fail "barcode NG must skip engraving")
+    assert "new cycle adds exactly one inspection" . (== before + 2) =<< readIORef triggeredCalls
+
   manual <- PK.newPackagingTextRuntime
   _ <- PK.queuePackagingText manual False preset (pure preset)
   _ <- PK.waitPackagingText manual
@@ -189,3 +238,4 @@ main = do
   putStrLn "PASS: barcode/sequence before engraving, bank tail lengths, timed retries and current-frame ownership"
   putStrLn "PASS: combined verdict waits for enabled GPU check; mismatch/errors, settings changes and stale results reject"
   putStrLn "PASS: Modbus/held/rearmed triggers independent of per-frame labels, disabled skip, busy rejection and frozen log data"
+  putStrLn "PASS: live barcode decoding only during range selection; triggered missing/invalid frames produce one NG without retries"

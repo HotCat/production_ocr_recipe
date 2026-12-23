@@ -70,6 +70,7 @@ data BarcodeEngravingProductionRuntime = BarcodeEngravingProductionRuntime
   { productionPending :: IORef (Maybe ActiveInspection)
   , productionNextId :: IORef Integer
   , productionTriggerLatched :: IORef Bool
+  , barcodeRangeSelectionOpen :: IORef Bool
   -- The first callback renders packaging then engraving controls. The barcode
   -- callback consumes the buttons and current frame's engraving capture action.
   , productionPackagingActions :: IORef (Bool, Bool)
@@ -78,7 +79,16 @@ data BarcodeEngravingProductionRuntime = BarcodeEngravingProductionRuntime
 
 newBarcodeEngravingProductionRuntime :: IO BarcodeEngravingProductionRuntime
 newBarcodeEngravingProductionRuntime = BarcodeEngravingProductionRuntime <$> newIORef Nothing
-  <*> newIORef 0 <*> newIORef False <*> newIORef (False, False) <*> newIORef Nothing
+  <*> newIORef 0 <*> newIORef False <*> newIORef False <*> newIORef (False, False) <*> newIORef Nothing
+
+-- Range selection needs a live barcode even before its input widget receives
+-- focus. Track the whole open session; idle production frames never decode.
+decodeBarcodeSelection :: BarcodeEngravingProductionRuntime -> IO String -> IO (Maybe String)
+decodeBarcodeSelection runtime decode = do
+  selecting <- readIORef (barcodeRangeSelectionOpen runtime)
+  if not selecting then pure Nothing else do
+    value <- decode
+    pure $ if null value || value == "ng" then Nothing else Just value
 
 productionInspectionBusy :: BarcodeEngravingProductionRuntime -> IO Bool
 productionInspectionBusy runtime = maybe False (const True) <$> readIORef (productionPending runtime)

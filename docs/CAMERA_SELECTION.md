@@ -1,6 +1,6 @@
 # Camera selection with mixed vendors
 
-All five OCR applications use the same Husk camera wrappers under
+All six OCR applications use the same Husk camera wrappers under
 `dependencies/husk-scheme/hs-src/Device/Camera/`.
 
 MVS enumerates compatible third-party GigE Vision cameras as well as Hikvision
@@ -66,3 +66,44 @@ and confirm the log selects the Hikvision USB3 serial and the live view updates.
 The regression verifies the selection logic; it does not replace that physical
 acceptance check. Close the official MVS live-view window before opening the
 production application so it does not hold exclusive access to the camera.
+
+## MindVision USB frame speed
+
+The `MV-SUA131GC#0` selector requests the highest speed mode reported by
+`CameraGetCapability` each time the camera opens. The SDK defines valid indices
+as `0 .. iFrameSpeedDesc - 1`; do not assume every camera exposes mode `2`.
+The connected unit reports two modes, so its highest mode is `1`. The startup
+log reports the selected mode after verifying it through `CameraGetFrameSpeed`.
+SDK failures produce warnings rather than preventing camera startup.
+
+Other camera selectors keep their existing speed settings. Exposure and image
+resolution are still controlled by each application's saved parameters.
+A 10 ms exposure benchmark at 1280×1024 measured approximately 68 fps in mode 0
+and 98 fps in mode 1, without image processing or GUI rendering. Actual app frame
+rate can be lower due to exposure, processing, rendering and display refresh.
+
+Run `sh scripts/test-mindvision-frame-speed.sh` for the hardware-free speed-policy
+regression. Rebuild using `scripts/build-all.sh`, then reopen the applications
+to load the updated shared camera wrapper.
+
+`Barcode+Sequence` displays Dear ImGui's whole-loop FPS, which includes camera
+acquisition, Scheme/image processing, barcode decoding and texture uploads.
+It is not a measurement of the camera's sensor frame rate. On 2026-12-23, the
+startup log confirmed mode 1 while a live 1280×1024 test with the saved first
+profile (3 ms exposure) measured 44–46 GUI fps. Cropping the barcode ROI before
+flipping pixels and removing cancelling color conversions increased this to
+approximately 48 fps in a separate short run. Total script/image work averaged
+16.3–16.5 ms per frame, including about 9 ms in the barcode callback; main
+display upload averaged 2.9 ms. These nested timings must not be added together.
+This improvement does not make the GUI run at the camera's raw 98 fps.
+These measurements preceded the removal of continuous production decoding;
+see [the trigger-only scheduling change](CPU_PROFILING.md#2026-12-23-barcodesequence-decodes-on-production-triggers).
+
+The ROI change preserves the image sent to barcode decoding and OCR. Run
+`scripts/test-barcode-image.sh` for byte-for-byte comparisons against the
+previous pipeline, including edge/invalid rectangles, scaling and strided
+source images. The live profiling runs used simulated Modbus and temporary
+production-log directories, without submitting production triggers. Saved
+profile 3 has a 24.5 ms exposure, which itself limits acquisition to roughly
+41 fps or less if that profile is selected. Exposure changes require checking
+image brightness and motion blur under the actual production lighting.

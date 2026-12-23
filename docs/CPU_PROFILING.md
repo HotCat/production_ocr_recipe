@@ -1,5 +1,88 @@
 # Client CPU investigation
 
+## 2026-12-23: Dual-barcode preview decoding only during range selection
+
+`Barcode+Sequence+Barcode` (双条码顺号) also retained an unconditional product
+barcode decode on every frame, although its production scheduler already used
+Modbus independently of that preview. The packaging barcode path was already
+decoded only by an inspection or explicit evaluation.
+
+The product barcode now live-decodes only while the full `选择顺号区域` session
+is open. Idle production frames display the camera and poll Modbus without
+decoding either barcode. An accepted trigger captures both current barcode
+regions, then the existing worker decodes and verifies them using their
+independent printed-text guards. The complete decoded barcodes still compare
+verbatim before sequence acceptance. Optional packaging-text verification still
+participates in the same combined verdict and production-log event.
+
+Run `scripts/test-app.sh 'Barcode+Sequence+Barcode'` for the guard, pair and
+production regressions. Tests count live decoder calls during idle/open/closed
+selection and check that a trigger inspects both barcode regions once. Missing
+or invalid barcodes in either region complete as one NG; a held trigger cannot
+retry later frames, and a confirmed low sample rearms the next cycle. Explicit
+evaluation, manual inspection and debug Modbus actions remain available.
+
+## 2026-12-23: Barcode+Sequence+Engraving selection-only preview decoding
+
+`Barcode+Sequence+Engraving` already claimed production cycles from Modbus
+independently of preview labels, but still decoded the barcode on every camera
+frame. It now tracks the whole `选择顺号区域` session and only live-decodes while
+that session is open. Outside selection, camera preview and PLC polling proceed
+without barcode decoding. An accepted Modbus trigger snapshots the barcode
+region and starts the existing asynchronous barcode inspection.
+
+The existing sequence/print guard before engraving, bank-specific serial length,
+engraving retry window, optional packaging OCR, combined verdict, logging and
+PLC latch are preserved. Explicit evaluation and debug/manual inspection actions
+still run when requested. A held PLC level cannot repeat a failed barcode
+inspection on a later frame; a new cycle requires a confirmed low sample.
+
+Run `scripts/test-app.sh 'Barcode+Sequence+Engraving'` for the actual app's guard
+and combined-production tests. The tests count live decoder calls during idle,
+open selection and closed selection, and verify triggered missing/invalid
+barcodes complete exactly once as NG without starting engraving or retrying
+later frames. They also cover bank recipes, engraving retry timing, packaging
+delays/failures and settings changes during an inspection.
+
+## 2026-12-23: Barcode+Sequence decodes on production triggers
+
+The live barcode decoder was still running every frame after production
+scheduling moved to Modbus. The production scheduler also required a decoded
+preview label before accepting a trigger. `Barcode+Sequence` now polls Modbus
+without decoding on ordinary production frames. An accepted trigger freezes
+the current barcode/packaging images and settings, then the asynchronous worker
+decodes that barcode and performs the enabled OCR checks. One combined result
+enters the existing sequence, PLC output and production-log path.
+
+Per-frame decoding is retained only while the `选择顺号区域` session is open.
+The session is tracked explicitly, including the time before the input widget
+receives focus. Explicit `评估`, `检测一次` and debug Modbus actions still perform
+their requested inspections.
+
+The trigger latch no longer depends on a preview barcode: missing barcodes,
+invalid regions and decoder errors finish once as NG on the triggered image.
+A held-high PLC register cannot submit another inspection after either OK or NG;
+the existing trigger reader requires a successful low sample to rearm and keeps
+the previous level on communication errors. It does not retry later camera
+frames to find a barcode within the same trigger cycle.
+
+Run `scripts/test-app.sh 'Barcode+Sequence'` for the scheduling/guard regressions.
+The production tests count decoder invocations during idle/selection/triggered
+states, exercise repeated simulated pulses and real-level latching, and verify
+that failed images cannot silently defer or repeat a verdict. The approximately
+9 ms per-frame barcode callback measured before this change included work that
+is now conditional; it is not an unavoidable production-loop cost. The earlier
+whole-app FPS measurements below describe the versions and workloads stated.
+
+After rebuilding, a 25-second live-camera run used `MV-SUA131GC#0`, the saved
+first profile, simulated Modbus and a temporary production-log directory. No
+inspection triggers were submitted and no PLC outputs were written. Three
+steady five-second samples measured 60.0 FPS at 84.6–85.0% process CPU (one
+occupied core is 100%). The barcode callback averaged 0.385–0.398 ms per frame,
+versus roughly 9 ms with continuous decoding. Script/image processing averaged
+7.7–7.8 ms and main display upload 7.4 ms. These are idle-preview observations,
+not a production throughput guarantee or a physical PLC acceptance test.
+
 ## 2026-11-23: worker-free OpenCV and live texture uploads
 
 On the production i3-8100 host, the 1280×1024 synthetic transform probe at 60 FPS

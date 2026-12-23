@@ -64,6 +64,7 @@ import Control.DeepSeq
 import Control.Concurrent
 import Control.Concurrent.Async
 import Text.Printf
+import Language.Haskell.TH.Syntax (addDependentFile)
 import qualified Data.ByteString as B
 
 import qualified Language.C.Inline as C
@@ -93,6 +94,13 @@ import Foreign.C
 
 
 --------------------------------------------------------------------------------
+
+-- Track inline C++ sources so every application relinks after camera changes.
+$(do
+    addDependentFile "hs-src/Device/Camera/Mindvision/Camera.cpp"
+    addDependentFile "hs-src/Device/Camera/Mindvision/Camera.hpp"
+    addDependentFile "hs-src/Device/Camera/Mindvision/FrameSpeed.hpp"
+    pure [])
 
 C.context openCvCtx
 

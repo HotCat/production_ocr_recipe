@@ -133,7 +133,7 @@ setBarcodeGuardEnabled = atomically . writeTVar barcodeGuardPolicy
 getBarcodeGuardEnabled :: IO Bool
 getBarcodeGuardEnabled = readTVarIO barcodeGuardPolicy
 
--- ZBar-only decode is used for the live selection/trigger preview. It owns its
+-- ZBar-only decode is used during range selection and triggered inspections. It owns its
 -- response buffer; two workers never race over a static C++ string.
 decodeBarcode :: Mat ('S ['D, 'D]) ('S 3) ('S Word8) -> IO String
 decodeBarcode image = do

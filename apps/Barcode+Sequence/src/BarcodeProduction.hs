@@ -20,19 +20,40 @@ data ProductionInspection = ProductionInspection
 
 data BarcodeProductionRuntime = BarcodeProductionRuntime
   { productionPending :: IORef (Maybe (Async ProductionInspection))
-  , productionLastLabel :: IORef (Maybe String)
+  , productionTriggerLatched :: IORef Bool
+  , barcodeRangeSelectionOpen :: IORef Bool
   , productionNextId :: IORef Integer
   }
 
 newBarcodeProductionRuntime :: IO BarcodeProductionRuntime
 newBarcodeProductionRuntime = BarcodeProductionRuntime <$> newIORef Nothing
-  <*> newIORef Nothing <*> newIORef 0
+  <*> newIORef False <*> newIORef False <*> newIORef 0
 
 productionInspectionBusy :: BarcodeProductionRuntime -> IO Bool
 productionInspectionBusy runtime = maybe False (const True) <$> readIORef (productionPending runtime)
 
 resetProductionLatch :: BarcodeProductionRuntime -> IO ()
-resetProductionLatch runtime = writeIORef (productionLastLabel runtime) Nothing
+resetProductionLatch runtime = writeIORef (productionTriggerLatched runtime) False
+
+-- The input widget's focus flag is not the selection session: it starts false
+-- before the operator clicks the widget. Track the entire open session instead.
+-- Ordinary camera frames never run the decoder, even with no sequence set yet.
+decodeBarcodeSelection :: BarcodeProductionRuntime -> IO String -> IO (Maybe String)
+decodeBarcodeSelection runtime decode = do
+  selecting <- readIORef (barcodeRangeSelectionOpen runtime)
+  if not selecting then pure Nothing else do
+    value <- decode
+    pure $ if null value || value == "ng" then Nothing else Just value
+
+-- Eligibility depends only on the PLC cycle and worker availability, never on
+-- a live barcode. Reset on a successful low sample even while a job is busy.
+productionTriggerReady :: BarcodeProductionRuntime -> Bool -> Bool -> IO Bool
+productionTriggerReady runtime pulse triggered
+  | not triggered = resetProductionLatch runtime >> pure False
+  | otherwise = do
+      latched <- readIORef (productionTriggerLatched runtime)
+      busy <- productionInspectionBusy runtime
+      pure (not busy && (pulse || not latched))
 
 tryInspection :: IO a -> IO (Either String a)
 tryInspection action = E.catch (Right <$> action) $ \failure ->
@@ -54,30 +75,20 @@ inspectProductionWith requestId barcodeGuard packagingEnabled revision preset in
   pure (ProductionInspection requestId barcode packagingEnabled revision preset packaging)
 
 -- Simulated triggers and 检测一次 are one-shot pulses. For a real PLC level,
--- latch the first usable label for the whole high-trigger cycle. Camera decode
--- flicker or a different decoded label cannot re-arm it; only a low trigger can.
-queueProductionInspection :: BarcodeProductionRuntime -> Bool -> Bool -> String
+-- latch the accepted trigger before decoding its captured image. No barcode,
+-- an invalid ROI or a decoder failure must complete once as NG, not cause a
+-- retry on a later camera frame. Only a low PLC sample rearms a real cycle.
+queueProductionInspection :: BarcodeProductionRuntime -> Bool -> Bool
                          -> Bool -> Bool -> Integer -> String
                          -> IO BarcodeResult -> IO String -> IO Bool
-queueProductionInspection runtime pulse triggered decoded barcodeGuard packagingEnabled revision preset inspect recognize = do
-  let label = if triggered && decoded /= "ng" && not (null decoded) then Just decoded else Nothing
-  previous <- readIORef (productionLastLabel runtime)
-  busy <- productionInspectionBusy runtime
-  if not triggered then do
-    resetProductionLatch runtime
-    pure False
-  else if busy then pure False
-  else case (pulse, previous, label) of
-    (_, _, Nothing) -> pure False
-    (False, Just _, Just _) -> pure False
-    _ -> do
-        -- Record the accepted label before launching work, so later frames in
-        -- this PLC high-level cannot submit another verdict.
-        writeIORef (productionLastLabel runtime) label
-        requestId <- atomicModifyIORef' (productionNextId runtime) (\n -> (n+1,n+1))
-        job <- async (inspectProductionWith requestId barcodeGuard packagingEnabled revision preset inspect recognize)
-        writeIORef (productionPending runtime) (Just job)
-        pure True
+queueProductionInspection runtime pulse triggered barcodeGuard packagingEnabled revision preset inspect recognize = do
+  ready <- productionTriggerReady runtime pulse triggered
+  if not ready then pure False else do
+    writeIORef (productionTriggerLatched runtime) True
+    requestId <- atomicModifyIORef' (productionNextId runtime) (\n -> (n+1,n+1))
+    job <- async (inspectProductionWith requestId barcodeGuard packagingEnabled revision preset inspect recognize)
+    writeIORef (productionPending runtime) (Just job)
+    pure True
 
 pollProductionInspection :: BarcodeProductionRuntime -> IO (Maybe ProductionInspection)
 pollProductionInspection runtime = do

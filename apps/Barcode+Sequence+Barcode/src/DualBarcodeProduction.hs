@@ -23,6 +23,7 @@ data ProductionInspection = ProductionInspection
 data DualBarcodeProductionRuntime = DualBarcodeProductionRuntime
   { productionPending :: IORef (Maybe (Async ProductionInspection))
   , productionTriggerLatched :: IORef Bool
+  , barcodeRangeSelectionOpen :: IORef Bool
   , productionNextId :: IORef Integer
   -- Render the packaging inspector before the packaging barcode header, then
   -- consume its buttons in the product callback after both barcode ROIs exist.
@@ -31,7 +32,16 @@ data DualBarcodeProductionRuntime = DualBarcodeProductionRuntime
 
 newDualBarcodeProductionRuntime :: IO DualBarcodeProductionRuntime
 newDualBarcodeProductionRuntime = DualBarcodeProductionRuntime <$> newIORef Nothing
-  <*> newIORef False <*> newIORef 0 <*> newIORef (False, False)
+  <*> newIORef False <*> newIORef False <*> newIORef 0 <*> newIORef (False, False)
+
+-- Range selection needs live product-barcode text before the widget receives
+-- focus as well as during selection. Idle production frames never decode.
+decodeBarcodeSelection :: DualBarcodeProductionRuntime -> IO String -> IO (Maybe String)
+decodeBarcodeSelection runtime decode = do
+  selecting <- readIORef (barcodeRangeSelectionOpen runtime)
+  if not selecting then pure Nothing else do
+    value <- decode
+    pure $ if null value || value == "ng" then Nothing else Just value
 
 productionInspectionBusy :: DualBarcodeProductionRuntime -> IO Bool
 productionInspectionBusy runtime = maybe False (const True) <$> readIORef (productionPending runtime)

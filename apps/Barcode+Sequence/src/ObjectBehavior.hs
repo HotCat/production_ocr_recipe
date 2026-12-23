@@ -53,6 +53,7 @@ import           Data.Maybe (isNothing, isJust, maybe, fromJust)
 import           TextRecog
 import           Barcode
 import           BarcodeGuard
+import           BarcodeImage (barcodeImage)
 import           BarcodeProduction
 import           Text.RawString.QQ
 import           Text.Printf
@@ -109,7 +110,7 @@ combineAll g barcodeRuntime = proc oi -> do
   g <- barcodeOCR barcodeRuntime -< oi
   h <- opencvCanny -< oi
   i <- serialNumOCR -< oi
-  j <- overLord g -< oi
+  j <- overLord g barcodeRuntime -< oi
   returnA -< (a, b, c, d, e, f, g, h, i, j)
 
 
@@ -135,13 +136,13 @@ holdAfter' sg d name = proc oi -> do
   returnA -< ((sg == (Running 2)) , oe')
 
 
-selectRange :: SF GameInput (IORef CtrlRef -> FontSet Font -> IO ())
-selectRange = myAux Init
+selectRange :: BarcodeProductionRuntime -> SF GameInput (IORef CtrlRef -> FontSet Font -> IO ())
+selectRange runtime = myAux Init
   where
-    myAux sg = switch (selectRange' sg) myAux
+    myAux sg = switch (selectRange' runtime sg) myAux
 
-selectRange' :: Stage -> SF GameInput (IORef CtrlRef -> FontSet Font -> IO (), Event Stage)
-selectRange' sg = proc oi -> do
+selectRange' :: BarcodeProductionRuntime -> Stage -> SF GameInput (IORef CtrlRef -> FontSet Font -> IO (), Event Stage)
+selectRange' runtime sg = proc oi -> do
   let (Just (PinItem1 b10)) = Map.lookup "production-ok-hold" (giCtrl oi)
       (Just (PinItem1 b11)) = Map.lookup "serial-number-range-select-active" (giCtrl oi)
       (Just (CompItem1 seq)) = Map.lookup "serial-number-sequence-marker" (giCtrl oi)
@@ -159,6 +160,7 @@ selectRange' sg = proc oi -> do
 
   oe' <- iPre noEvent -< oe
   returnA -< (\ctrlMaps fontSet -> do
+                 writeIORef (barcodeRangeSelectionOpen runtime) (sg == Running 2)
                  ctrlMaps' <- get ctrlMaps
                  let (Just (PinHub1 item)) = Map.lookup "serial-number-range-select-active" ctrlMaps'
                      (Just (CombHub1 ok)) = Map.lookup "production-ok-count" ctrlMaps'
@@ -413,13 +415,13 @@ showConsole' sg = proc oi -> do
               ), oe')
 
 
-overLord :: RandomGen g => g -> SF GameInput RegulSF
-overLord g = myAux Init
+overLord :: RandomGen g => g -> BarcodeProductionRuntime -> SF GameInput RegulSF
+overLord g runtime = myAux Init
   where
-    myAux sg = switch (overLord' g sg) myAux
+    myAux sg = switch (overLord' g runtime sg) myAux
 
-overLord' :: RandomGen g => g -> Stage -> SF GameInput (RegulSF, Event Stage)
-overLord' g sg = proc oi -> do
+overLord' :: RandomGen g => g -> BarcodeProductionRuntime -> Stage -> SF GameInput (RegulSF, Event Stage)
+overLord' g runtime sg = proc oi -> do
   let (Just (PinItem1 b10)) = Map.lookup "opencv-canny-enable" (giCtrl oi)
 
   let ae = gate (Event (Running 1)) (sg == Init)
@@ -433,7 +435,7 @@ overLord' g sg = proc oi -> do
   oe' <- iPre noEvent -< oe
   okcls <- holdAfter 3.0 "production-ok-hold" >>> edge -< oi
 
-  selM <- selectRange -< oi
+  selM <- selectRange runtime -< oi
   blinkM <- bounceR -< oi
 
   returnA -< ((\env ctrlMaps fontSet->do
@@ -911,7 +913,7 @@ barcodeOCR' runtime sg = proc oi -> do
                     setNextWindowSize size ImGuiCond_Always
 
                   let subRect = toRect $ HRect (V2 ((round x)+(round b40)) ((round y)+(round b41))) (V2 (round (w/b10)) (round (h/b10)))
-                      r = runExcept $ cvtColor rgb bgr (matFlip src FlipVertically) >>= (flip matSubRect) subRect >>= (\img-> return $ matFlip (matTranspose img) FlipVertically) >>= cvtColor bgr rgb >>= resize (ResizeRel $ pure (realToFrac b11)) InterLinear
+                      r = barcodeImage src subRect (realToFrac b11)
                   triggered <- modbusTriggered
                   let packagingRuntime = PK.globalPackagingTextRuntime
                   (evaluatePackaging, testPackaging) <- renderPackagingTextPreview
@@ -952,20 +954,16 @@ barcodeOCR' runtime sg = proc oi -> do
                       "[检测] 请先设置条码起始号及顺号区域，再点击检测一次\n"
                     when manualBusy $ atomically $ writeTChan collect
                       "[忙] 上一次生产检测尚未完成，请等待结果后重试\n"
-                  decoded <- case r of
-                    Left _ -> tr $=! Nothing >> pure "ng"
-                    Right labelImage -> do
-                      value <- decodeBarcode labelImage
-                      tr $=! (if value == "ng" then Nothing else Just value)
-                      pure value
+                  -- Live decoding exists only to populate 选择顺号区域.
+                  -- Production decodes its frozen frame in the async worker.
+                  selectionBarcode <- decodeBarcodeSelection runtime $ case r of
+                    Left _ -> pure "ng"
+                    Right labelImage -> decodeBarcode labelImage
+                  tr $=! selectionBarcode
                   let pulse = manualProduction || PD.debugMode
                       productionTriggered = manualProduction || triggered
-                  previousLabel <- readIORef (productionLastLabel runtime)
-                  -- Decoder dropouts do not mean the PLC cycle ended. The
-                  -- only successful low-trigger sample rearms a real PLC cycle.
-                  when (not productionTriggered) $ resetProductionLatch runtime
-                  let newLabel = decoded /= "ng" && not (null decoded) && Just decoded /= previousLabel
-                  when (not productionBusy && not workerBusy && productionTriggered && (pulse || newLabel)) $ do
+                  ready <- productionTriggerReady runtime pulse productionTriggered
+                  when (not productionBusy && ready) $ do
                     -- Freeze both images and settings on the very same accepted
                     -- trigger. The async task owns the entire production pair.
                     revision <- PK.packagingSettingsRevision packagingRuntime
@@ -982,7 +980,7 @@ barcodeOCR' runtime sg = proc oi -> do
                         recognize = case packageSnapshot of
                           Left failure -> ioError (userError failure)
                           Right image -> predictChineseOcr image ocrClient
-                    queued <- queueProductionInspection runtime pulse productionTriggered decoded guardEnabled
+                    queued <- queueProductionInspection runtime pulse productionTriggered guardEnabled
                       packagingEnabled revision packagingExpected inspect recognize
                     when queued $ do
                       productionActive $=! True
@@ -995,7 +993,7 @@ barcodeOCR' runtime sg = proc oi -> do
 
                   when (isEvent b21') $ do
                       let subRect = toRect $ HRect (V2 ((round x)+(round b40)) ((round y)+(round b41))) (V2 (round (w/b10)) (round (h/b10)))
-                          r = runExcept $ cvtColor rgb bgr (matFlip src FlipVertically) >>= (flip matSubRect) subRect >>= (\img-> return $ matFlip (matTranspose img) FlipVertically) >>= cvtColor bgr rgb >>= resize (ResizeRel $ pure (realToFrac b11)) InterLinear
+                          r = barcodeImage src subRect (realToFrac b11)
                       case r of
                         (Left _) -> return ()
                         (Right r) -> atomically $ writeTChan submit_batch r
@@ -1037,7 +1035,7 @@ barcodeOCR' runtime sg = proc oi -> do
                     showHelp msyhlFont "识别选中区域中的条码，将结果显示在日志窗口，用于条码的OCR识别区域的标定"
                     when clicked $ do
                       let subRect = toRect $ HRect (V2 ((round x)+(round b40)) ((round y)+(round b41))) (V2 (round (w/b10)) (round (h/b10)))
-                          r = runExcept $ cvtColor rgb bgr (matFlip src FlipVertically) >>= (flip matSubRect) subRect >>= (\img-> return $ matFlip (matTranspose img) FlipVertically) >>= cvtColor bgr rgb >>= resize (ResizeRel $ pure (realToFrac b11)) InterLinear
+                          r = barcodeImage src subRect (realToFrac b11)
                       case r of
                         (Left _) -> return ()
                         (Right r) -> atomically $ writeTChan submit r
@@ -1078,7 +1076,7 @@ barcodeOCR' runtime sg = proc oi -> do
                     return ()
 
                   let subRect = toRect $ HRect (V2 ((round x)+(round b40)) ((round y)+(round b41))) (V2 (round (w/b10)) (round (h/b10)))
-                      r = runExcept $ cvtColor rgb bgr (matFlip src FlipVertically) >>= (flip matSubRect) subRect >>= (\img-> return $ matFlip (matTranspose img) FlipVertically) >>= cvtColor bgr rgb >>= resize (ResizeRel $ pure (realToFrac b11)) InterLinear
+                      r = barcodeImage src subRect (realToFrac b11)
                   case r of
                     -- Keep the camera frame visible while an invalid crop is adjusted.
                     (Left _) -> return src
