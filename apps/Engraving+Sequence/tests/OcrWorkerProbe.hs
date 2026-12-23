@@ -11,6 +11,7 @@ import OpenCV.Internal.Core.Types.Mat (unsafeCoerceMat)
 import System.Environment (getArgs)
 import System.Timeout (timeout)
 import TextRecog
+import SerialNumberFilter
 
 -- Exercise the exact background worker used by the GUI's 评估 button.
 -- Runs from a temporary directory with no 1/ debug-output directory.
@@ -23,7 +24,7 @@ main = do
   submit <- newTChanIO
   receive <- newTChanIO
   finished <- newEmptyMVar
-  bracket (forkFinally (procSerialNum ocr submit receive) (putMVar finished)) killThread $ \_ -> do
+  bracket (forkFinally (procSerialNum (pure defaultSerialNumberFilter) ocr submit receive) (putMVar finished)) killThread $ \_ -> do
     forM_ [1..read count :: Int] $ \_ -> do
       atomically $ writeTChan submit image
       reply <- timeout 10000000 (atomically $ readTChan receive)

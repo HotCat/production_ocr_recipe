@@ -28,6 +28,7 @@ import qualified ProductionDebug as PD
 import qualified PackagingTextVerification as PK
 import PackagingTextPreview (renderPackagingTextPreview, packagingTextCrop)
 import EngravingProduction
+import SerialNumberFilter
 
 import RuntimePaths
 
@@ -215,9 +216,15 @@ selectRange' sg = proc oi -> do
                  , oe')
 
 
-sequenceTarget reversed marker = SequenceTarget
+readSerialNumberFilter :: CtrlRef -> IO SerialNumberFilter
+readSerialNumberFilter refs = do
+  let Just (TextHub1 prefixRef) = Map.lookup "serial-number-prefix" refs
+      Just (CombHub1 lengthRef) = Map.lookup "serial-number-total-length" refs
+  SerialNumberFilter <$> (T.unpack <$> readIORef prefixRef) <*> readIORef lengthRef
+
+sequenceTarget settings reversed marker = SequenceTarget
   (printf ("%0" ++ show (abs (serStart marker - serEnd marker)) ++ "d") (serBody marker))
-  (serStart marker) (serEnd marker) reversed
+  (serStart marker) (serEnd marker) reversed settings
 
 
 slice :: Int -> Int -> [a] -> [a]
@@ -477,7 +484,8 @@ overLord' g sg = proc oi -> do
                       marker <- get refSeq
                       let (Just (PinHub1 reverseRef)) = Map.lookup "opencv-canny-enable" ctrlMaps'
                       reversed <- get reverseRef
-                      let target = sequenceTarget reversed <$> marker
+                      filterSettings <- readSerialNumberFilter ctrlMaps'
+                      let target = sequenceTarget filterSettings reversed <$> marker
                           reason = maybe (Just "无效的刻字生产检测结果")
                             (productionFailure target liveEnabled revision) inspection
                           primary = productionEngraving <$> inspection
@@ -486,7 +494,7 @@ overLord' g sg = proc oi -> do
                           message = maybe (if maybe False productionPackagingEnabled inspection
                             then "刻字顺号及包装盒文字比对通过" else "顺号匹配；包装盒文字比对关闭") id reason
                       PL.recordProduction $ (PL.productionEvent "Engraving+Sequence" passed)
-                        { PL.eventSerial = maybe "" engravingDigits primary
+                        { PL.eventSerial = maybe "" engravingSerial primary
                         , PL.eventDetected = maybe "" engravingRaw primary
                         , PL.eventReverse = Just (maybe reversed (targetReverse . productionTarget) inspection)
                         , PL.eventPackagingTextGuard = Just (maybe liveEnabled productionPackagingEnabled inspection)
@@ -685,12 +693,14 @@ combo' :: (HasGetter ref Int, HasSetter ref Int) => Env -> Bool -> (Int, Bool) -
 combo' env restore (val, changed) label selectedIndex items = do
   combo label selectedIndex items
   when changed $ do
+    void $ LSC.evalString env ("(begin " ++ serialNumberFilterProfile defaultSerialNumberFilter ++ ")")
     withRuntimeConfigFile ("config" ++ show (val+1) ++ ".scm") ReadMode $ \handle -> do
       xs <- hGetContents handle
       result <- LSC.evalString env xs
       print result
 
   when restore $ do
+    void $ LSC.evalString env ("(begin " ++ serialNumberFilterProfile defaultSerialNumberFilter ++ ")")
     withRuntimeConfigFile ("config" ++ show (val+1) ++ ".scm") ReadMode $ \handle -> do
       xs <- hGetContents handle
       result <- LSC.evalString env xs
@@ -795,6 +805,8 @@ saveConfig' sg = proc oi -> do
                   showHelp msyhlFont "保存当前配置的所有参数，如果临时调整了参数，想进行快速还原，可以按x键"
                   when clicked $ do
                     PK.persistPackagingTextSettings PK.globalPackagingTextRuntime
+                    refs <- get ctrlMaps
+                    filterSettings <- readSerialNumberFilter refs
                     withRuntimeConfigFile ("config" ++ show (val+1) ++ ".scm") WriteMode $ \handle -> do
                       hPrintf handle "(begin\n"
                       hPrintf handle configTemplate1 ("camera-param-gamma"::String) (b10::Float)
@@ -827,7 +839,9 @@ saveConfig' sg = proc oi -> do
 
                       hPrintf handle configTemplate6 ("production-ok-count"::String) (b70::Int)
                       hPrintf handle configTemplate6 ("production-ng-count"::String) (b71::Int)
+                      hPutStr handle (serialNumberFilterProfile filterSettings)
                       hPrintf handle ")"
+                    persistRuntimeProfile (val + 1)
                   popFont
                   ), oe')
 
@@ -1216,8 +1230,8 @@ serialNumOCR' productionRuntime sg = proc oi -> do
 
                   when (isEvent isGen) $ do
                     print "I am in init"
-                    forkIO $ procSerialNum ocr submit collect
-                    forkIO $ procSerialNum ocr submit_batch collect_batch
+                    forkIO $ procSerialNum (get ctrlMaps >>= readSerialNumberFilter) ocr submit collect
+                    forkIO $ procSerialNum (get ctrlMaps >>= readSerialNumberFilter) ocr submit_batch collect_batch
                     return ()
 
                   let packagingRuntime = PK.globalPackagingTextRuntime
@@ -1240,6 +1254,13 @@ serialNumOCR' productionRuntime sg = proc oi -> do
                       -- r = runExcept $ cvtColor rgb bgr (matFlip src FlipVertically) >>= (flip matSubRect) subRect >>= (\img-> return $ matFlip (matTranspose img) FlipVertically) >>= cvtColor bgr rgb >>= resize (ResizeRel $ pure (realToFrac b11)) InterLinear
                       r = runExcept $ cvtColor rgb bgr (matFlip src FlipVertically) >>= (flip matSubRect) subRect >>= cvtColor bgr rgb >>= resize (ResizeRel $ pure (realToFrac b11)) InterLinear
                   now <- maybe 0 id <$> getTime
+                  filterSettings <- readSerialNumberFilter ctrlMaps'
+                  previousFilter <- readIORef (productionFilterSeen productionRuntime)
+                  when (maybe False (/= filterSettings) previousFilter) $ do
+                    markerRef $=! Nothing
+                    tr $=! Nothing
+                    atomically $ writeTChan collect_batch "[设置] 序列号过滤条件已改变，请重新选择顺号区域\n"
+                  writeIORef (productionFilterSeen productionRuntime) (Just filterSettings)
                   let captureEngraving = case r of
                         Left _ -> ioError (userError "序列号识别区域无效，请重新选择")
                         Right image -> do
@@ -1257,7 +1278,8 @@ serialNumOCR' productionRuntime sg = proc oi -> do
                   case completed of
                     Nothing -> pure ()
                     Just inspection -> do
-                      tr $=! Just (engravingDigits (productionEngraving inspection))
+                      let serial = engravingSerial (productionEngraving inspection)
+                      tr $=! (if null serial then Nothing else Just serial)
                       atomically $ writeTChan collect_batch $
                         "[刻字] 识别=" ++ show (engravingRaw (productionEngraving inspection)) ++ "\n" ++
                         formatPackagingProduction inspection
@@ -1298,7 +1320,7 @@ serialNumOCR' productionRuntime sg = proc oi -> do
                         reversed <- get enable
                         lag <- get lagRef
                         revision <- PK.packagingSettingsRevision packagingRuntime
-                        queued <- queueProductionInspection productionRuntime now (sequenceTarget reversed selected)
+                        queued <- queueProductionInspection productionRuntime now (sequenceTarget filterSettings reversed selected)
                           (realToFrac lag) packagingEnabled revision packagingExpected capturePackaging
                         when queued $ do
                           productionActive $=! True
@@ -1317,8 +1339,11 @@ serialNumOCR' productionRuntime sg = proc oi -> do
                           Left failure -> do
                             tr $=! Nothing
                             atomically $ writeTChan collect $ "PaddleOCR识别失败：" ++ failure ++ "\n"
-                          Right serNum ->
-                            tr $=! Just (T.unpack (T.filter isNumber (T.pack serNum)))
+                          Right serNum -> case extractSerialNumber filterSettings serNum of
+                            Left failure -> do
+                              tr $=! Nothing
+                              atomically $ writeTChan collect $ "NG " ++ failure ++ " 识别=" ++ show serNum ++ "\n"
+                            Right serial -> tr $=! Just serial
                     return ()
 
                   let FontSet{..} = fontSet
@@ -1340,6 +1365,20 @@ serialNumOCR' productionRuntime sg = proc oi -> do
                       sameLine
                       showHelp msyhlFont "序列号预览窗口的位置偏移，当序列号坐标太靠近屏幕下边沿或者右边沿，预览窗口显示不全的时候，配合预览窗口放大倍数进行调整"
 
+                    bracket_ (pushFont msyhlFont) popFont $ do
+                      let Just (TextHub1 prefixRef) = Map.lookup "serial-number-prefix" ctrlMaps'
+                          Just (CombHub1 lengthRef) = Map.lookup "serial-number-total-length" ctrlMaps'
+                      prefixChanged <- inputText "序列号前缀" prefixRef 128
+                      lengthChanged <- dragInt "序列号总长度" lengthRef 1 2 128
+                      sameLine
+                      showHelp msyhlFont "总长度包含前缀；例如HS + 14位数字=16。忽略前后附加文字；格式不符立即NG。修改后需重新选择顺号区域。"
+                      when (prefixChanged || lengthChanged) $ do
+                        markerRef $=! Nothing
+                        tr $=! Nothing
+                      currentFilter <- readSerialNumberFilter ctrlMaps'
+                      case validateSerialNumberFilter currentFilter of
+                        Left failure -> text (T.pack failure)
+                        Right () -> pure ()
                     checkbox "Reverse" enable
                     clicked <- withID ("serial number":: Text) $ button "评估"
                     sameLine

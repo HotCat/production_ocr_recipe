@@ -10,7 +10,7 @@ excluded from Git.
 | `Barcode+Sequence` | Barcode continuity with optional printed-text guard | `SEQUENCE_OCR_CAMERA` |
 | `Barcode+Sequence+Barcode` | Product/packaging barcodes match verbatim; independent print guards and product continuity | `DOUBLE_BARCODE_CAMERA` |
 | `Barcode+Sequence+Engraving` | Barcode continuity/print guard plus engraved serial comparison | `BARCODE_ENGRAVING_CAMERA` |
-| `Engraving+Sequence` | Engraved serial continuity | `SEQUENCE_CAMERA` |
+| `Engraving+Sequence` | Engraved serial continuity with a configurable prefix/total-length filter | `SEQUENCE_CAMERA` |
 | `Engraving+Compare` | Mixed Chinese/English text contains a saved preset; no sequence mechanism | `ENGRAVING_COMPARE_CAMERA` |
 | `PackagingBack+Compare` | 包装盒背面文字比对; independent preset/ROI, camera and logs | `PACKAGING_BACK_COMPARE_CAMERA` |
 
@@ -23,6 +23,9 @@ one of multiple Hikvision cameras, use `Hikvision:SERIAL`. See
 existing production workflow and calibration namespace. `Engraving+Compare` includes immediate preset
 persistence and restores the last saved profile on startup. Both comparison apps use preset substring matching,
 ignore whitespace and treat `：`/`:` equally; case and other punctuation matter.
+
+For the `Engraving+Sequence` prefix/length controls and consistent filtered
+serial-range selection, see [the serial filter guide](docs/ENGRAVING_SERIAL_FILTER.md).
 
 ## Layout
 

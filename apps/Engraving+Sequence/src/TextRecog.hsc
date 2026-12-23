@@ -10,6 +10,7 @@
 
 module TextRecog where
 
+import SerialNumberFilter
 import Foreign.C.Types
 import Foreign.C.String
 import Foreign.Ptr (nullPtr)
@@ -219,16 +220,17 @@ sumImage img = realToFrac $ unsafePerformIO $
 
 
 
-procSerialNum :: PPOCR -> TChan (Mat ('S ['D, 'D]) ('S 3) ('S Word8)) -> TChan String -> IO ()
-procSerialNum ocr submit receive = forever $ do
+procSerialNum :: IO SerialNumberFilter -> PPOCR -> TChan (Mat ('S ['D, 'D]) ('S 3) ('S Word8)) -> TChan String -> IO ()
+procSerialNum readFilter ocr submit receive = forever $ do
   image <- atomically $ readTChan submit
+  settings <- readFilter
   -- Requests already encode PNG in memory. The old debug dump used the
   -- hardwired 1/my.png path and killed this thread before reaching ZeroMQ.
   outcome <- tryPredictOcr image ocr
   let message = case outcome of
         Left failure -> "PaddleOCR识别失败：" ++ failure
-        Right "" -> "PaddleOCR未识别到文字"
-        Right raw -> T.unpack (T.filter (\n -> isNumber n || isAlpha n) (T.pack raw))
+        Right raw -> either (\failure -> "NG " ++ failure ++ " 识别=" ++ show raw) id
+          (extractSerialNumber settings raw)
   atomically $ writeTChan receive (message ++ "\n")
 
 -- Keep transport/encoding errors visible without killing the preview worker

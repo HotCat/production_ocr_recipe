@@ -6,6 +6,8 @@ module Animate (mkInitAndGetTimeInput
                 ) where
 
 import RuntimePaths
+import SerialNumberFilter
+import qualified Data.Text as T
 
 import           Control.Monad (when)
 import           Graphics.UI.GLFW
@@ -100,6 +102,8 @@ mkInitAndGetTimeInput env newInput ctrlMaps = do
     refSlider16 <- newIORef 0.81
 
     refComb1 <- newIORef 0
+    refSerialPrefix <- newIORef (T.pack (serialPrefix defaultSerialNumberFilter))
+    refSerialLength <- newIORef (serialLength defaultSerialNumberFilter)
     refPin1 <- newIORef False
     refPin2 <- newIORef False
     refPin3 <- newIORef False
@@ -191,6 +195,8 @@ mkInitAndGetTimeInput env newInput ctrlMaps = do
           modifyIORef' ctrlMaps (\ctrls-> Map.insert "camera-param-reverse-y" (PinHub1 refReverseY) ctrls)
 
           modifyIORef' ctrlMaps (\ctrls-> Map.insert "serial-number-range-select-active" (PinHub1 refItemActive1) ctrls)
+          modifyIORef' ctrlMaps (Map.insert "serial-number-prefix" (TextHub1 refSerialPrefix))
+          modifyIORef' ctrlMaps (Map.insert "serial-number-total-length" (CombHub1 refSerialLength))
           modifyIORef' ctrlMaps (\ctrls-> Map.insert "all-configurations-index" (CombHub1 refComb1) ctrls)
 
           modifyIORef' ctrlMaps (\ctrls-> Map.insert "production-ok-hold" (PinHub1 refOkHold1) ctrls)

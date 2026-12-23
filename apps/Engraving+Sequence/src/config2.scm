@@ -1,4 +1,6 @@
 (begin
+  (load-system-property all-controls-references "serial-number-prefix" "HS")
+  (load-system-property all-controls-references "serial-number-total-length" 16)
   (load-system-property all-controls-references "camera-param-gamma" 14.0)
   (load-system-property all-controls-references "camera-param-contrast" 147.0)
   (load-system-property all-controls-references "camera-param-grain" 1.0)

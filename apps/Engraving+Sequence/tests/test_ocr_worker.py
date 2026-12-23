@@ -63,7 +63,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix='engraving-worker-') as directory:
         path = Path(directory) / 'label.png'
         image = np.full((140, 600, 3), 255, np.uint8)
-        cv2.putText(image, 'SERIAL 123456', (20, 90), cv2.FONT_HERSHEY_SIMPLEX,
+        cv2.putText(image, 'HS13268000872605', (20, 90), cv2.FONT_HERSHEY_SIMPLEX,
                     1.7, (0, 0, 0), 3)
         assert cv2.imwrite(str(path), image)
 
@@ -77,24 +77,24 @@ def main():
             assert not (Path(directory) / 'my.png').exists()
             return result.stdout.splitlines()
 
-        with peer([b'ERROR: simulated inference failure', '中文 AB-123456'.encode(), b'',
-                   b'\xff', b'SERIAL 654321']) as endpoint:
+        with peer([b'ERROR: simulated inference failure', 'DN号:HS13268000872605watwwwhsbankcomcn'.encode(), b'',
+                   b'\xff', b'HS13268000872606']) as endpoint:
             lines = run(endpoint, 5)
             assert 'simulated inference failure' in lines[0], lines
-            assert lines[1] == '中文AB123456', lines
-            assert '未识别到文字' in lines[2], lines
+            assert lines[1] == 'HS13268000872605', lines
+            assert '序列号格式不符' in lines[2], lines
             assert 'PaddleOCR识别失败' in lines[3], lines
-            assert lines[4] == 'SERIAL654321', lines
+            assert lines[4] == 'HS13268000872606', lines
         print('PASS: no dump directory; UTF-8, empty replies, service/encoding errors and subsequent recovery')
 
-        with peer([b'late', b'SERIAL 123456'], delay=0.15) as endpoint:
+        with peer([b'late', b'HS13268000872605'], delay=0.15) as endpoint:
             lines = run(endpoint, 2, timeout_ms=100)
             assert all('timed out waiting' in line for line in lines), lines
         print('PASS: timed-out requests are reported; worker continues and remains cancellable')
 
         if args.real_endpoint:
             lines = run(args.real_endpoint, 2)
-            assert len(lines) == 2 and all('123456' in line for line in lines), lines
+            assert len(lines) == 2 and all('HS13268000872605' in line for line in lines), lines
             print('PASS: repeated real PaddleOCR requests through the GUI preview worker:', lines)
 
 
