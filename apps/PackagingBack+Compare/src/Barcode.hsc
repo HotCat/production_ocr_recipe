@@ -9,6 +9,7 @@
 module Barcode where
 
 import qualified ProductionDebug as PD
+import Language.Haskell.TH.Syntax (addDependentFile)
 
 import Data.Word
 import Data.Char
@@ -43,6 +44,8 @@ C.include "<cstdlib>"
 
 C.include "modbus.h"
 C.include "iostream"
+
+$(addDependentFile "../../dependencies/modbuspp/modbus.h" >> pure [])
 
 
 

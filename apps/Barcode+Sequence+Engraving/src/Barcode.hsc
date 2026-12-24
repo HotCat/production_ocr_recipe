@@ -9,6 +9,7 @@
 module Barcode where
 
 import qualified ProductionDebug as PD
+import Language.Haskell.TH.Syntax (addDependentFile)
 
 import Data.Word
 import Data.Char
@@ -52,6 +53,9 @@ C.include "<cstdlib>"
 
 C.include "modbus.h"
 C.include "iostream"
+
+-- Recompile the inline transport whenever its shared native header changes.
+$(addDependentFile "../../dependencies/modbuspp/modbus.h" >> pure [])
 C.include "<cstring>"
 C.include "<stdexcept>"
 
@@ -73,7 +77,7 @@ C.verbatim [r|
 
 modbusInit :: IO ()
 modbusInit = if PD.debugMode then putStrLn "[调试] Modbus模拟模式：不连接控制器，使用触发modbus按钮" else do
- [CU.block| void {
+ [C.block| void {
    // set slave id
    mb.modbus_set_slave_id(modbusSetting("BARCODE_ENGRAVING_MODBUS_SLAVE", 3, 247));
    // connect with the server
@@ -86,8 +90,13 @@ modbusOk = if PD.debugMode then do
   putStrLn "[调试] 模拟PLC输出 OK（未写入控制器）"
   PD.finishDebugTrigger
  else do
- [CU.block| void {
-   mb.modbus_write_register(4, 99);
+ [C.block| void {
+   const int result = mb.modbus_write_register(4, 99);
+   if (result == 0 && !mb.err)
+     std::cerr << "[Modbus] OK output acknowledged: holding register 4 = 99\n";
+   else
+     std::cerr << "[Modbus] ERROR writing OK output: holding register 4 = 99; result="
+               << result << "; " << mb.error_msg << "\n";
  }|]
 
 
@@ -96,8 +105,13 @@ modbusNg = if PD.debugMode then do
   putStrLn "[调试] 模拟PLC输出 NG（未写入控制器）"
   PD.finishDebugTrigger
  else do
- [CU.block| void {
-   mb.modbus_write_register(2, 88);
+ [C.block| void {
+   const int result = mb.modbus_write_register(2, 88);
+   if (result == 0 && !mb.err)
+     std::cerr << "[Modbus] NG output acknowledged: holding register 2 = 88\n";
+   else
+     std::cerr << "[Modbus] ERROR writing NG output: holding register 2 = 88; result="
+               << result << "; " << mb.error_msg << "\n";
  }|]
 
 

@@ -6,6 +6,11 @@ import qualified ProductionDebug as D
 import Control.Concurrent
 import Control.Monad
 import Data.IORef
+import System.Environment (getArgs, lookupEnv)
+import System.Directory (doesFileExist)
+#ifdef SEQUENCE_RECOVERY
+import EngravingProduction (newEngravingProductionRuntime, productionTriggerRising)
+#endif
 
 check :: String -> Bool -> IO ()
 check name condition = unless condition (fail name)
@@ -17,6 +22,53 @@ readTrigger = (== "ok") <$> B.modbusTrigger
 #endif
 main :: IO ()
 main = do
+  args <- getArgs
+  case args of
+    ["--reconnect"] -> recovery
+    ["--shared-controller"] -> sharedController
+    [] -> basic
+    _ -> fail "unknown test mode"
+
+sharedController :: IO ()
+sharedController = do
+  B.modbusInit
+  gate <- lookupEnv "MODBUS_PROBE_START_FILE"
+  let await path = doesFileExist path >>= \ready -> unless ready (threadDelay 1000 >> await path)
+  maybe (threadDelay 100000) await gate
+  replicateM_ 10 $ do
+#ifdef COMPARISON_APP
+    B.modbusTriggerSample >>= check "shared controller measured HIGH" . (== Just True)
+#else
+    readTrigger >>= check "shared controller HIGH"
+#endif
+    threadDelay 5000
+  B.modbusOk
+  B.modbusNg
+  putStrLn "PASS: shared controller trigger/OK/NG"
+
+recovery :: IO ()
+#ifdef SEQUENCE_RECOVERY
+recovery = do
+  runtime <- newEngravingProductionRuntime
+  B.modbusInit
+  let sample name expected = do
+        high <- readTrigger
+        check (name ++ " level") (high == expected)
+        productionTriggerRising runtime high
+  sample "first HIGH" True >>= check "first rising edge"
+  sample "EOF retains HIGH" True >>= check "EOF cannot rearm" . not
+  threadDelay 1100000
+  sample "reconnected HIGH" True >>= check "reconnection cannot duplicate verdict" . not
+  sample "PLC exception retains HIGH" True >>= check "PLC exception cannot rearm" . not
+  sample "successful LOW" False >>= check "LOW is not a production edge" . not
+  sample "next HIGH" True >>= check "successful LOW rearms next cycle"
+  putStrLn "PASS: EOF/reconnect/exception retain trigger latch; measured LOW rearms exactly once"
+#else
+recovery = fail "recovery probe requires SEQUENCE_RECOVERY"
+#endif
+
+basic :: IO ()
+basic = do
   B.modbusInit
   if not D.debugMode then do
     D.requestDebugTrigger >>= check "production must reject simulated requests" . not

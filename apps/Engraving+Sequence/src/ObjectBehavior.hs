@@ -477,6 +477,7 @@ overLord' g sg = proc oi -> do
                   bracket_ (begin3 "识别结果") end $ do
 
                     when (isEvent approach) $ flip finally (productionActive $=! False) $ do
+                      hPutStrLn stderr "[EngravingProduction] completed inspection received by verdict handler"
                       let packageRuntime = PK.globalPackagingTextRuntime
                       (liveEnabled, livePreset) <- PK.packagingEnabledAndPreset packageRuntime
                       PK.syncPackagingTextSettings packageRuntime liveEnabled livePreset
@@ -512,6 +513,7 @@ overLord' g sg = proc oi -> do
                         ocrState $=! OcrFail
                         modifyIORef' ng (+1)
                         modbusNg
+                      hPutStrLn stderr $ "[EngravingProduction] " ++ (if passed then "OK " else "NG ") ++ message
                       atomically $ writeTChan collect_batch $
                         (if passed then "OK " else "NG ") ++ message ++
                         " 刻字=" ++ show (maybe "" engravingRaw primary) ++ "\n"
@@ -1306,15 +1308,18 @@ serialNumOCR' productionRuntime sg = proc oi -> do
                   triggerValue <- modbusTrigger
                   rising <- productionTriggerRising productionRuntime (triggerValue == "ok")
                   when (rising || testPackaging) $ do
+                    hPutStrLn stderr "[EngravingProduction] production trigger received"
                     marker <- get markerRef
                     if busy then do
                       -- An overlapping debug click must rearm without changing
                       -- the current inspection or writing a second PLC verdict.
                       when PD.debugMode PD.finishDebugTrigger
+                      hPutStrLn stderr "[EngravingProduction] trigger rejected: previous inspection still active"
                       atomically $ writeTChan collect_batch "[忙] 上一次生产检测尚未完成，请等待结果后重试\n"
                     else case marker of
                       Nothing -> do
                         PD.finishDebugTrigger
+                        hPutStrLn stderr "[EngravingProduction] trigger rejected: select the starting serial number and numeric range first"
                         atomically $ writeTChan collect_batch "[检测] 请先设置刻字起始号及顺号区域，再触发检测\n"
                       Just selected -> do
                         reversed <- get enable
@@ -1323,6 +1328,8 @@ serialNumOCR' productionRuntime sg = proc oi -> do
                         queued <- queueProductionInspection productionRuntime now (sequenceTarget filterSettings reversed selected)
                           (realToFrac lag) packagingEnabled revision packagingExpected capturePackaging
                         when queued $ do
+                          hPutStrLn stderr $ "[EngravingProduction] inspection queued; target=" ++
+                            show (sequenceTarget filterSettings reversed selected) ++ "; lag_seconds=" ++ show lag
                           productionActive $=! True
                           ocrState $=! OcrPending
                           atomically $ writeTChan collect_batch $

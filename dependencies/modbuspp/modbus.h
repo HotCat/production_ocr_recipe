@@ -22,6 +22,8 @@
 #include <cstring>
 #include <stdint.h>
 #include <string>
+#include <cerrno>
+#include <chrono>
 
 #define ENABLE_MODBUSPP_LOGGING 1
 
@@ -51,6 +53,7 @@ using ssize_t = int;
 #include <sys/socket.h>
 #include <netinet/in.h>
 #include <arpa/inet.h>
+#include <poll.h>
 using X_SOCKET = int;
 
 #define X_ISVALIDSOCKET(s) ((s) >= 0)
@@ -106,7 +109,8 @@ public:
     ~modbus();
 
     bool modbus_connect();
-    void modbus_close() const;
+    void modbus_close();
+    void modbus_set_timeout(int milliseconds);
 
     bool is_connected() const { return _connected; }
 
@@ -129,7 +133,9 @@ private:
     int _slaveid{};
     std::string HOST;
 
-    X_SOCKET _socket{};
+    X_SOCKET _socket = static_cast<X_SOCKET>(-1);
+    int _timeout_ms = 20000;
+    uint8_t _last_request[12]{};
     SOCKADDR_IN _server{};
 
 #ifdef _WIN32
@@ -142,7 +148,7 @@ private:
     int modbus_write(uint16_t address, uint16_t amount, int func, const uint16_t *value);
 
     ssize_t modbus_send(uint8_t *to_send, size_t length);
-    ssize_t modbus_receive(uint8_t *buffer) const;
+    ssize_t modbus_receive(uint8_t *buffer);
 
     void modbuserror_handle(const uint8_t *msg, int func);
 
@@ -188,6 +194,7 @@ inline void modbus::modbus_set_slave_id(int id)
  */
 inline bool modbus::modbus_connect()
 {
+    if (_connected) return true;
     if (HOST.empty() || PORT == 0)
     {
         LOG("Missing Host and Port");
@@ -220,13 +227,13 @@ inline bool modbus::modbus_connect()
     }
 
 #ifdef WIN32
-    const DWORD timeout = 20;
+    const DWORD timeout = _timeout_ms;
 #else
     struct timeval timeout
     {
     };
-    timeout.tv_sec = 20; // after 20 seconds connect() will timeout
-    timeout.tv_usec = 0;
+    timeout.tv_sec = _timeout_ms / 1000;
+    timeout.tv_usec = (_timeout_ms % 1000) * 1000;
 #endif
 
     setsockopt(_socket, SOL_SOCKET, SO_SNDTIMEO, (const char *)&timeout, sizeof(timeout));
@@ -238,6 +245,7 @@ inline bool modbus::modbus_connect()
     if (!X_ISCONNECTSUCCEED(connect(_socket, (SOCKADDR *)&_server, sizeof(_server))))
     {
         LOG("Connection Error");
+        set_bad_con();
 #ifdef _WIN32
         WSACleanup();
 #endif
@@ -252,13 +260,21 @@ inline bool modbus::modbus_connect()
 /**
  * Close the Modbus/TCP Connection
  */
-inline void modbus::modbus_close() const
+inline void modbus::modbus_close()
 {
-    X_CLOSE_SOCKET(_socket);
+    if (X_ISVALIDSOCKET(_socket)) X_CLOSE_SOCKET(_socket);
+    _socket = static_cast<X_SOCKET>(-1);
+    _connected = false;
 #ifdef _WIN32
     WSACleanup();
 #endif
     LOG("Socket Closed");
+}
+
+// Set before connecting. Existing users retain their historical 20 s timeout.
+inline void modbus::modbus_set_timeout(int milliseconds)
+{
+    if (milliseconds > 0) _timeout_ms = milliseconds;
 }
 
 /**
@@ -642,7 +658,21 @@ inline int modbus::modbus_write_registers(uint16_t address, uint16_t amount, con
 inline ssize_t modbus::modbus_send(uint8_t *to_send, size_t length)
 {
     _msg_id++;
-    return send(_socket, (const char *)to_send, (size_t)length, 0);
+    if (!_connected || length < 12) return -1;
+    std::memcpy(_last_request, to_send, sizeof(_last_request));
+    size_t sent = 0;
+    while (sent < length) {
+#ifdef _WIN32
+        const int flags = 0;
+#else
+        const int flags = MSG_NOSIGNAL;
+#endif
+        const ssize_t count = send(_socket, (const char *)to_send + sent, length - sent, flags);
+        if (count < 0 && errno == EINTR) continue;
+        if (count <= 0) { set_bad_con(); return -1; }
+        sent += count;
+    }
+    return sent;
 }
 
 /**
@@ -650,14 +680,58 @@ inline ssize_t modbus::modbus_send(uint8_t *to_send, size_t length)
  * @param buffer Buffer to Store the Data Retrieved
  * @return       Size of Incoming Data
  */
-inline ssize_t modbus::modbus_receive(uint8_t *buffer) const
+inline ssize_t modbus::modbus_receive(uint8_t *buffer)
 {
-    return recv(_socket, (char *)buffer, MAX_MSG_LENGTH, 0);
+    if (!_connected) return -1;
+    // TCP can split one reply across packets. EOF, a timeout or a truncated
+    // frame must never expose uninitialized register bytes as a successful read.
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(_timeout_ms);
+    auto receive_exact = [&](size_t offset, size_t count) {
+        while (count) {
+            const auto remaining = std::chrono::duration_cast<std::chrono::milliseconds>(
+                deadline - std::chrono::steady_clock::now()).count();
+            if (remaining <= 0) return false;
+#ifndef _WIN32
+            pollfd descriptor = {_socket, POLLIN, 0};
+            const int ready = poll(&descriptor, 1, static_cast<int>(remaining));
+            if (ready < 0 && errno == EINTR) continue;
+            if (ready <= 0) return false;
+#endif
+            const ssize_t received = recv(_socket, (char *)buffer + offset, count, 0);
+            if (received < 0 && errno == EINTR) continue;
+            if (received <= 0) return false;
+            offset += received;
+            count -= received;
+        }
+        return true;
+    };
+    if (!receive_exact(0, 7)) { set_bad_con(); return -1; }
+    const size_t length = (static_cast<size_t>(buffer[4]) << 8u) | buffer[5];
+    if (length < 3 || length + 6 > MAX_MSG_LENGTH ||
+        std::memcmp(buffer, _last_request, 4) != 0 || buffer[6] != _last_request[6] ||
+        !receive_exact(7, length - 1)) { set_bad_con(); return -1; }
+    const uint8_t function = _last_request[7];
+    bool valid = buffer[7] == (function | 0x80) && length == 3;
+    if (buffer[7] == function) {
+        if (function >= 1 && function <= 4) {
+            const unsigned amount = (static_cast<unsigned>(_last_request[10]) << 8u) | _last_request[11];
+            const unsigned bytes = function <= 2 ? (amount + 7) / 8 : 2 * amount;
+            valid = bytes == buffer[8] && length == bytes + 3;
+        } else {
+            valid = length == 6 && std::memcmp(buffer + 7, _last_request + 7, 5) == 0;
+        }
+    }
+    if (!valid) { set_bad_con(); return -1; }
+    return length + 6;
 }
 
 inline void modbus::set_bad_con()
 {
+    if (X_ISVALIDSOCKET(_socket)) X_CLOSE_SOCKET(_socket);
+    _socket = static_cast<X_SOCKET>(-1);
+    _connected = false;
     err = true;
+    err_no = BAD_CON;
     error_msg = "BAD CONNECTION";
 }
 

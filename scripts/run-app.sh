@@ -69,4 +69,7 @@ if [ "${OCR_CPU_PROFILE:-0}" = 1 ]; then
 fi
 
 cd "$app_dir"
-exec ./bin/Camera "$@"
+# All stations aimed at the same controller share one serialized TCP session.
+# The wrapper execs Camera, preserving the launcher's PID and instance lock.
+modbus_python=${OCR_MODBUS_PYTHON:-/usr/bin/python3}
+exec "$modbus_python" "$repo_dir/launcher/modbus_proxy.py" --run "$application" -- ./bin/Camera "$@"

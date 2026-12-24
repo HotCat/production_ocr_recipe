@@ -521,3 +521,14 @@ the launcher configuration before its next launch. Five-second reports appear
 in its runtime log; remove the setting after diagnosis. This does not change
 camera settings, inspection rules or trigger polling. See
 [CPU profiling](../docs/CPU_PROFILING.md) for live results and timing limitations.
+
+## Sharing one PLC connection between stations
+
+Normal launches through `scripts/run-app.sh` automatically share a serialized
+Modbus/TCP connection when apps have the same configured controller IP and port.
+This supports 条码顺号、双条码顺号、条码和刻字顺号、刻字顺号 and
+包装盒背面文字比对 on a controller that only accepts one TCP client, with each
+station's register mapping unchanged. Relaunch an app once to replace any old
+direct connection. Apps sharing slave ID and register 0 also share the same PLC
+trigger; the relay does not allocate independent inspection channels. See
+[shared Modbus deployment and diagnostics](../docs/SHARED_MODBUS.md).

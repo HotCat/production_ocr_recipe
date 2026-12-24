@@ -239,7 +239,6 @@ mainGui :: IO ()
 mainGui = do
   performance <- PF.initializeRuntime
   PL.initializeProductionLog "Engraving+Sequence"
-  modbusInit
   runtimeDir <- getRuntimeDirectory
   createDirectoryIfMissing True runtimeDir
   dir <- getHomeDirectory
@@ -392,6 +391,10 @@ mainGui = do
         -- result <- LSC.evalString env $ "(begin (define finalMat 0) (set! finalMat 0) (define yy 0) (define zz 0) (define xx #f) (define mycam 0) (set! mycam (init-my-camera \"GE500M\")))"
         -- result <- LSC.evalString env $ "(begin (define finalMat 0) (set! finalMat 0) (define yy 0) (define zz 0) (define xx #f) (define mycam 0) (set! mycam (init-my-camera \"Hikvision\")))"
         print result
+
+        -- Camera/graphics startup can take longer than the PLC's idle timeout.
+        -- Start polling immediately after connecting, once initialization ends.
+        modbusInit
 
         runState <- runExceptT $ do
           LSV.defineVar env "dear-rout-1" (String "")
